@@ -1,5 +1,7 @@
 export const timezone = 'America/Fortaleza';
 export const defaultModel = 'llama-3.3-70b-versatile';
+export const topics = ['cotidiano', 'memorias', 'natureza', 'cultura', 'criatividade', 'bem-estar'] as const;
+export const tones = ['acolhedor', 'breve', 'brincalhao'] as const;
 
 export interface Settings {
   phone: string;
@@ -9,12 +11,15 @@ export interface Settings {
   style: string;
   model: string;
   active: boolean;
+  topics: Array<typeof topics[number]>;
+  tone: typeof tones[number];
 }
 
 export const defaults: Settings = {
   phone: '', consent: false, time: '08:00', days: [0, 1, 2, 3, 4, 5, 6],
   style: 'Acolhedor e leve, com poucos emojis',
   model: defaultModel, active: false,
+  topics: [...topics], tone: 'acolhedor',
 };
 
 export class InputError extends Error {}
@@ -34,9 +39,15 @@ export function parseSettings(input: Record<string, unknown>): Settings {
     throw new InputError('Confirme o estado dos envios e da autorização.');
   if (input.consent && !input.phone)
     throw new InputError('Informe o número da pessoa que autorizou os envios.');
+  const selected = input.topics ?? defaults.topics;
+  const tone = input.tone ?? defaults.tone;
+  if (!Array.isArray(selected) || !selected.length || selected.length > topics.length || selected.some(topic => !topics.includes(topic)))
+    throw new InputError('Selecione pelo menos um assunto válido.');
+  if (!(tones as readonly unknown[]).includes(tone)) throw new InputError('Escolha um tom de mensagem válido.');
   return {
     phone: input.phone, consent: input.consent, time: input.time, days: [...new Set(input.days)].sort(),
     style: input.style.trim(), model: input.model, active: input.active && input.consent,
+    topics: [...new Set(selected)], tone: tone as Settings['tone'],
   };
 }
 
@@ -46,10 +57,13 @@ const clock = new Intl.DateTimeFormat('en-US', {
 });
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+export function localCalendar(now: Date) {
+  const parts = Object.fromEntries(clock.formatToParts(now).map(part => [part.type, part.value]));
+  return { day: parts.year + '-' + parts.month + '-' + parts.day, time: parts.hour + ':' + parts.minute, weekday: weekdays.indexOf(parts.weekday) };
+}
+
 export function dueDay(settings: Settings, now: Date): string | undefined {
   if (!settings.active || !settings.consent || !settings.phone) return;
-  const parts = Object.fromEntries(clock.formatToParts(now).map(part => [part.type, part.value]));
-  const time = parts.hour + ':' + parts.minute;
-  if (time >= settings.time && time <= '10:00' && settings.days.includes(weekdays.indexOf(parts.weekday)))
-    return parts.year + '-' + parts.month + '-' + parts.day;
+  const { day, time, weekday } = localCalendar(now);
+  if (time >= settings.time && time <= '10:00' && settings.days.includes(weekday)) return day;
 }

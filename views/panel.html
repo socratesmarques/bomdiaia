@@ -10,7 +10,7 @@
 <body>
 <header class="mast">
   <a class="brand" href="/"><span class="sun" aria-hidden="true"></span>BomDiaIA</a>
-  <nav aria-label="Painel"><a href="#config">Configuração</a><a href="#history">Histórico</a><a href="#logs">Registros</a></nav>
+  <nav aria-label="Painel"><a href="#config">Configuração</a><a href="#history">Histórico</a><a href="#alerts">Alertas <span id="alert-count" hidden></span></a><a href="#diagnostics">Diagnóstico</a></nav>
   <button id="logout" class="quiet">Sair</button>
 </header>
 <main>
@@ -53,7 +53,24 @@
             <label><input type="checkbox" name="days" value="6"><span aria-label="Sábado">Sáb</span></label>
           </div>
         </fieldset>
-        <label for="style">Estilo das mensagens</label>
+        <fieldset>
+          <legend>Assuntos das perguntas</legend>
+          <div class="days">
+            <label><input type="checkbox" name="topics" value="cotidiano"><span>Cotidiano</span></label>
+            <label><input type="checkbox" name="topics" value="memorias"><span>Memórias</span></label>
+            <label><input type="checkbox" name="topics" value="natureza"><span>Natureza</span></label>
+            <label><input type="checkbox" name="topics" value="cultura"><span>Cultura</span></label>
+            <label><input type="checkbox" name="topics" value="criatividade"><span>Criatividade</span></label>
+            <label><input type="checkbox" name="topics" value="bem-estar"><span>Bem-estar</span></label>
+          </div>
+        </fieldset>
+        <label for="tone">Tom das mensagens</label>
+        <select id="tone" name="tone">
+          <option value="acolhedor">Acolhedor</option>
+          <option value="breve">Breve</option>
+          <option value="brincalhao">Brincalhão</option>
+        </select>
+        <label for="style">Instruções de estilo para a Groq</label>
         <textarea id="style" name="style" maxlength="240" rows="3" required></textarea>
         <details>
           <summary>Configurar Groq <small id="groq-state"></small></summary>
@@ -84,10 +101,26 @@
   <section class="card feed" id="history">
     <h2>Histórico</h2>
     <div id="history-items" class="items">Carregando…</div>
+    <details>
+      <summary>Janelas perdidas</summary>
+      <div id="missed-items" class="items">Carregando…</div>
+    </details>
+  </section>
+  <section class="card feed" id="alerts">
+    <div class="card-top"><h2>Alertas</h2><button id="ack-alerts" class="secondary" disabled>Marcar como lidos</button></div>
+    <p>Receba avisos no navegador enquanto o painel estiver aberto.</p>
+    <button id="enable-notifications" class="secondary">Permitir notificações</button>
+    <div id="alert-items" class="items" aria-live="polite">Carregando…</div>
   </section>
   <section class="card feed" id="logs">
     <h2>Registros</h2>
     <div id="log-items" class="items">Carregando…</div>
+  </section>
+  <section class="card feed" id="diagnostics">
+    <div class="card-top"><h2>Diagnóstico e backup</h2><button id="refresh-diagnostics" class="secondary">Atualizar diagnóstico</button></div>
+    <dl id="diagnostic-values" class="diagnostic-values"></dl>
+    <a class="download" href="/api/backup" download>Baixar backup criptografado</a>
+    <p>Guarde a chave do cofre em outro local. A restauração usa essa chave e um diretório de dados novo.</p>
   </section>
 </main>
 </body>

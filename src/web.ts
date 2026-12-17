@@ -10,22 +10,27 @@ import type { WhatsApp } from './whatsapp.js';
 const derive = promisify(scrypt);
 const lifespan = 8 * 60 * 60_000;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
-const cookieName = 'bomdiaia_session';
 
 export function webApp(options: {
   store: Store; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey'>;
   mode: Mode; password: string; secureCookie: boolean;
+  downloadBackup?: () => Promise<Buffer>;
+  schedulerCheck?: () => string | undefined;
+  settingsChanged?: () => void;
 }) {
   const { store, wa, generator, mode, password, secureCookie } = options;
   const sessions = new Map<string, number>();
   const salt = randomBytes(16);
   const expected = scryptSync(password, salt, 32);
+  const cookieName = secureCookie ? '__Host-bomdiaia_session' : 'bomdiaia_session';
+  const tokenPattern = new RegExp('(?:^|;\\s*)' + cookieName + '=([a-f0-9]{64})(?:;|$)');
   const cookie = { httpOnly: true, secure: secureCookie, sameSite: 'strict' as const, path: '/' };
   let failures = 0;
   let lockedUntil = 0;
   let checking = false;
   let previewing = false;
   let lastPreview = 0;
+  let backingUp = false;
   const app = express();
   app.disable('x-powered-by');
   app.use((_request, response, next) => {
@@ -35,6 +40,7 @@ export function webApp(options: {
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
       ...(secureCookie ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
     });
     next();
@@ -43,14 +49,15 @@ export function webApp(options: {
   app.use((request, response, next) => {
     if (request.method === 'GET' || request.method === 'HEAD') return next();
     // Browsers cannot attach this header cross-origin without a successful CORS preflight.
-    if (request.get('X-BomDiaIA') !== '1' || !request.is('application/json'))
+    if (request.get('X-BomDiaIA') !== '1' || !request.is('application/json') ||
+        request.get('Sec-Fetch-Site') === 'cross-site')
       return response.status(403).json({ error: 'Origem ou formato da solicitação inválido.' });
     next();
   });
 
   app.use(express.json({ limit: '4kb' }));
   app.use((request, response, next) => {
-    const token = /(?:^|;\s*)bomdiaia_session=([a-f0-9]{64})(?:;|$)/.exec(request.headers.cookie ?? '')?.[1];
+    const token = tokenPattern.exec(request.headers.cookie ?? '')?.[1];
     if (token) {
       const hash = digest(token);
       if ((sessions.get(hash) ?? 0) > Date.now()) response.locals.session = hash;
@@ -61,7 +68,14 @@ export function webApp(options: {
 
   app.use('/assets', express.static(resolve('public'), { index: false, redirect: false }));
   app.get('/favicon.ico', (_request, response) => response.status(204).end());
-  app.get('/healthz', (_request, response) => response.json({ status: 'ok' }));
+  app.get('/healthz', (_request, response) => {
+    try {
+      if (store.healthy()) return response.json({ status: 'ok' });
+    } catch {
+      // Only report readiness publicly. Connection and storage details stay in the panel.
+    }
+    response.status(503).json({ status: 'unavailable' });
+  });
   app.get('/login', (_request, response) => {
     if (response.locals.session) return response.redirect('/');
     response.sendFile(resolve('views/login.html'));
@@ -117,6 +131,7 @@ export function webApp(options: {
     const { settings, revision } = store.config();
     response.json({ settings, revision, mode, whatsapp: wa.status, groqConfigured: generator.hasKey() });
   });
+  app.get('/api/link', (_request, response) => response.json({ whatsapp: wa.status }));
   app.get('/api/qr', async (_request, response) => response.json({ image: await wa.qrImage() }));
   app.post('/api/connect', (_request, response) => {
     if (mode === 'simulation') throw new InputError('O WhatsApp fica desativado durante a simulação.');
@@ -136,10 +151,43 @@ export function webApp(options: {
     const groqKey = input.removeGroqKey === true ? undefined : key ?? current.groqKey;
     store.write('config', JSON.stringify({ settings, groqKey, revision: current.revision + 1 }));
     eventLog(store, 'info', 'settings_saved');
+    options.settingsChanged?.();
     response.json({ settings, revision: current.revision + 1, groqConfigured: generator.hasKey() });
   });
   app.get('/api/history', (_request, response) => response.json(store.history()));
+  app.get('/api/missed', (_request, response) => response.json(store.missedHistory(mode)));
   app.get('/api/logs', (_request, response) => response.json(store.events()));
+  app.get('/api/alerts', (_request, response) => response.json(store.alerts()));
+  app.post('/api/alerts/ack', (request, response) => {
+    const latest = Number(store.alerts()[0]?.id ?? 0);
+    const through = request.body?.through;
+    if (!Number.isSafeInteger(through) || through <= 0 || through > latest)
+      throw new InputError('Atualize a lista de alertas.');
+    store.dismissAlerts(through);
+    response.json({ ok: true });
+  });
+  app.get('/api/diagnostics', (_request, response) => response.json({
+    status: store.healthy() ? 'ok' : 'unavailable', mode, whatsapp: wa.status, groqConfigured: generator.hasKey(),
+    lastScheduleCheck: options.schedulerCheck?.() ?? null, uptimeSeconds: Math.floor(process.uptime()),
+    memoryMiB: Math.round(process.memoryUsage.rss() / 1024 / 1024),
+    databaseKiB: Math.round(store.databaseBytes() / 1024),
+    cpuSeconds: Math.round(Object.values(process.cpuUsage()).reduce((sum, value) => sum + value, 0) / 1e5) / 10,
+  }));
+  app.get('/api/backup', async (_request, response) => {
+    if (!options.downloadBackup) return response.sendStatus(404);
+    if (backingUp) return response.status(409).json({ error: 'Já existe uma exportação em andamento.' });
+    backingUp = true;
+    try {
+      const blob = await options.downloadBackup();
+      const date = new Date().toISOString().slice(0, 10);
+      response.attachment('bomdiaia-' + date + '.bomdiaia').type('application/octet-stream').send(blob);
+    } catch {
+      eventLog(store, 'error', 'backup_failed');
+      response.status(503).json({ error: 'Não foi possível gerar o backup. Consulte os registros.' });
+    } finally {
+      backingUp = false;
+    }
+  });
   app.post('/api/preview', async (_request, response) => {
     if (previewing || Date.now() - lastPreview < 3_000)
       return response.status(429).json({ error: 'Aguarde antes de pedir outra prévia.' });

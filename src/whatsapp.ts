@@ -1,10 +1,10 @@
 import makeWASocket, {
-  BufferJSON, DisconnectReason, initAuthCreds, proto,
+  BufferJSON, DisconnectReason, initAuthCreds, proto, WAMessageStatus,
   type AuthenticationState, type SignalDataTypeMap, type WASocket,
 } from 'baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { eventLog, type Store } from './store.js';
+import { eventLog, type Receipt, type Store } from './store.js';
 
 const silent = pino({ level: 'silent' });
 const credentialName = 'wa/credentials';
@@ -48,14 +48,14 @@ export interface WhatsApp {
   status: LinkStatus;
   connect(): void;
   qrImage(): Promise<string | undefined>;
-  prepare(phone: string): Promise<(message: string) => Promise<void>>;
+  prepare(phone: string): Promise<(message: string, id: string) => Promise<void>>;
   stop(): void;
 }
 
 export class WhatsAppLink implements WhatsApp {
   private socket?: WASocket;
   private timer?: NodeJS.Timeout;
-  private qr?: { value: string; expires: number };
+  private qr?: { value: string; expires: number; image?: Promise<string> };
   private attempt = 0;
   private stopped = false;
   status: LinkStatus = 'idle';
@@ -103,6 +103,22 @@ export class WhatsAppLink implements WhatsApp {
         this.store.write(credentialName, JSON.stringify(state.creds, BufferJSON.replacer));
       } catch {
         this.storageFailure();
+      }
+    });
+    current.ev.on('messages.update', updates => {
+      if (this.socket !== current || this.stopped) return;
+      for (const { key, update } of updates) {
+        if (!key.fromMe || !key.id || update.status == null) continue;
+        const status: Receipt | undefined = update.status >= WAMessageStatus.READ ? 'read'
+          : update.status === WAMessageStatus.DELIVERY_ACK ? 'delivered'
+          : update.status === WAMessageStatus.SERVER_ACK ? 'sent'
+          : update.status === WAMessageStatus.ERROR ? 'failed' : undefined;
+        try {
+          if (status && this.store.receipt(key.id, status) && status === 'failed')
+            eventLog(this.store, 'error', 'delivery_failed');
+        } catch {
+          eventLog(this.store, 'error', 'receipt_storage_failed');
+        }
       }
     });
     current.ev.on('connection.update', ({ connection, qr, lastDisconnect }) => {
@@ -158,7 +174,8 @@ export class WhatsAppLink implements WhatsApp {
   async qrImage() {
     const qr = this.qr;
     if (!qr || qr.expires <= Date.now()) return;
-    const image = await QRCode.toDataURL(qr.value, { width: 272, margin: 3 });
+    qr.image ??= QRCode.toDataURL(qr.value, { width: 272, margin: 3 });
+    const image = await qr.image;
     if (this.qr === qr && qr.expires > Date.now()) return image;
   }
 
@@ -168,10 +185,10 @@ export class WhatsAppLink implements WhatsApp {
     const individualJid = phone.slice(1) + '@s.whatsapp.net';
     const lookup = await socket.onWhatsApp(individualJid);
     if (!lookup?.some(result => result.exists && result.jid === individualJid)) throw new Error('wa_contact_unavailable');
-    return async (text: string) => {
+    return async (text: string, id: string) => {
       if (socket !== this.socket || this.status !== 'online') throw new Error('wa_offline');
-      const result = await socket.sendMessage(individualJid, { text });
-      if (!result?.key.id) throw new Error('wa_send_unconfirmed');
+      const result = await socket.sendMessage(individualJid, { text }, { messageId: id });
+      if (result?.key.id !== id) throw new Error('wa_send_unconfirmed');
     };
   }
 

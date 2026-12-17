@@ -4,7 +4,7 @@ Painel e bot para enviar uma saudação de bom dia e uma pergunta a um único co
 
 ## Começar em simulação
 
-1. Instale Node.js 22.13+ e execute `npm ci`.
+1. Instale Node.js 22.16+ e execute `npm ci`.
 2. Copie `.env.example` para `.env`. Defina uma senha exclusiva de pelo menos 16 caracteres em `ADMIN_PASSWORD`. Gere a chave do cofre com `node -p "require('node:crypto').randomBytes(32).toString('base64')"` e grave-a em `DATA_KEY`. Guarde uma cópia separada dessa chave.
 3. Execute `npm run build` e `npm start`. Abra **http://127.0.0.1:3000**.
 4. Salve a configuração e gere uma prévia. O modo padrão usa exemplos locais, mantém o WhatsApp desconectado e registra os envios simulados separadamente. Use um número fictício em simulação e confirme a autorização real antes de mudar de modo.
@@ -20,17 +20,31 @@ O Compose publica a porta somente no loopback do host. Para acesso remoto, use u
 
 1. Pause o bot antes de trocar de modo e defina `SIMULATION=false` em `.env`. Reinicie a aplicação. Para Docker Compose, execute novamente `docker compose up -d` para aplicar o ambiente.
 2. Obtenha autorização do contato para mensagens recorrentes. Registre no painel o número internacional completo, com o nono dígito se for o caso, e confirme o consentimento. A troca de modo pausa os envios e limpa a confirmação de consentimento. Se a pessoa revogar a autorização, desmarque a autorização ou pause os envios imediatamente.
-3. Configure `GROQ_API_KEY` no ambiente ou salve a chave pelo painel. Uma chave salva no painel tem preferência sobre a variável de ambiente. Removê-la no painel volta a usar a variável, se existir. O modelo padrão é `llama-3.3-70b-versatile`. O modelo escolhido precisa aceitar o modo JSON da API.
+3. Configure `GROQ_API_KEY` no ambiente ou salve a chave pelo painel. Uma chave salva no painel tem preferência sobre a variável de ambiente. Removê-la no painel volta a usar a variável, se existir. O modelo padrão é `llama-3.3-70b-versatile`. O modelo escolhido precisa aceitar o modo JSON da API. Escolha os assuntos, o tom e as instruções adicionais para a IA.
 4. Em **WhatsApp**, clique em **Conectar WhatsApp**. No celular, abra **Aparelhos conectados** e escaneie o QR. O acesso ao QR requer a mesma autenticação do painel. Se o WhatsApp revogar a sessão, conecte novamente pelo painel. Em caso de conflito de sessão, feche a outra instância antes de reconectar.
-5. Gere uma prévia, configure um horário próximo dentro da janela e ative o bot. Confira o envio com o destinatário e reinicie a aplicação para testar a retomada da sessão. O histórico registra o retorno da biblioteca de envio. Confirme a entrega no aparelho do destinatário.
+5. Gere uma prévia, configure um horário próximo dentro da janela e ative o bot. Confira o envio com o destinatário e reinicie a aplicação para testar a retomada da sessão.
 
 ### Agendamento e falhas
 
-O Node-cron verifica a cada minuto a data, o horário e o dia da semana em `America/Fortaleza`. O bot pode recuperar um envio após voltar ao ar na mesma manhã, do horário escolhido até o minuto de 10h00, inclusive. Dias anteriores ficam encerrados. Falhas antes da chamada de envio, como IA indisponível ou WhatsApp desconectado, permitem nova tentativa em até cinco minutos dentro da janela. Pausa, mudança de configuração ou revogação são reavaliadas após a geração e antes do envio.
+O Node-cron roda por minuto na janela da manhã em `America/Fortaleza`, e verifica a agenda ao iniciar e ao salvar a configuração. O bot pode recuperar um envio ao voltar ao ar na mesma manhã, do horário escolhido até o fim do minuto de 10h00. Falhas anteriores à chamada de envio permitem nova tentativa após cinco minutos, com o intervalo gravado no SQLite. Janelas perdidas são registradas sem reenviar mensagens antigas. A auditoria recupera até sete dias com a mesma configuração ativa e o banco preservado. Pausa, mudança de configuração ou revogação são reavaliadas após a geração e antes do envio.
 
-A trava persistente limita o agendamento a uma tentativa por dia no modo real, incluindo quando o número é alterado no mesmo dia. Se cair a conexão durante o envio ou o processo terminar após a reserva, o histórico mostra **Resultado incerto** e a tentativa fica bloqueada. Isso evita reenvios automáticos em casos ambíguos. Uma mensagem já em trânsito ainda pode chegar depois de uma pausa.
+A trava persistente limita o agendamento a uma tentativa por dia no modo real, inclusive se o número mudar no mesmo dia. Se cair a conexão durante o envio ou o processo terminar após a reserva, o histórico mostra **Resultado incerto** e a tentativa fica bloqueada. Uma mensagem já em trânsito ainda pode chegar depois de uma pausa.
 
-A geração rejeita perguntas com a mesma forma normalizada já registrada e filtra perguntas lexicalmente parecidas com as 20 mais recentes. A Groq recebe o estilo e as perguntas recentes, além das instruções de geração. Mantenha o campo de estilo livre de dados pessoais. O programa não encaminha o número do contato, a sessão ou as mensagens recebidas à Groq. Em falhas persistentes ou na ausência de uma pergunta adequada, o envio é adiado dentro da janela ou pulado.
+O histórico distingue submissão local, aceitação pelo WhatsApp, entrega, leitura, falha e resultado incerto. Só os recibos recebidos para o ID registrado avançam o estado. Recibos podem faltar, especialmente quando o bot está desconectado ou a confirmação de leitura está desativada. Envios antigos gravados antes dessa melhoria aparecem como submetidos, pois o sistema não guardava os recibos.
+
+### Geração e fallback
+
+A Groq recebe o tom, as instruções de estilo, um assunto selecionado e as 20 perguntas recentes. Uma segunda consulta verifica se uma nova pergunta repete a intenção de uma anterior, mesmo com palavras diferentes. Um filtro local aplica sinônimos e compara conceitos com as 60 perguntas mais recentes. A forma normalizada é verificada contra todo o histórico. Esses filtros reduzem repetições sem prometer detectar todas as paráfrases. Mantenha o campo de estilo livre de dados pessoais. O número do contato, a sessão e as mensagens recebidas ficam fora da requisição.
+
+Se a Groq falhar, limitar requisições ou não produzir uma pergunta adequada, o bot usa uma mensagem de reserva com o tom e os assuntos selecionados. O histórico indica a origem da mensagem. O catálogo local é finito e o bot mantém a prevenção de repetições quando ele se esgota. A simulação usa apenas esse catálogo. As instruções de estilo em texto livre são aplicadas pela Groq.
+
+### Diagnóstico, alertas e backup
+
+- `/healthz` é público e informa apenas se o SQLite está acessível. O diagnóstico autenticado mostra último ciclo da agenda, modo, conexão, espaço do banco, CPU acumulada e memória residente.
+- Os alertas administrativos são registrados no SQLite. O navegador pode exibir notificações após autorização de quem usa o painel, enquanto a página está aberta. No modo real, `FAILURE_WEBHOOK_URL` pode apontar para um receptor HTTPS de sua escolha. `FAILURE_WEBHOOK_TOKEN` é opcional. O POST leva apenas o código do evento, o nome do aplicativo e o horário UTC, com limite por tipo de falha. A entrega do webhook depende de o bot e o receptor estarem disponíveis. O Render em simulação não usa o webhook.
+- Para exportar, use **Baixar backup criptografado** no painel. O arquivo guarda configuração, sessão, histórico e registros em um snapshot SQLite cifrado. O limite de exportação é 24 MiB de SQLite. Guarde a `DATA_KEY` em local separado.
+- Para restaurar, compile a aplicação, configure a mesma `DATA_KEY` no ambiente e rode `npm run restore -- caminho/bomdiaia.bomdiaia ./dados-restaurados`. A restauração autentica o backup, verifica o SQLite e se recusa a sobrescrever um banco existente. Pare a instância antiga, aponte `DATA_DIR` para o novo diretório ou mova o banco restaurado para um volume novo e inicie uma única instância. O estado volta pausado e exige confirmar o consentimento de novo. Use um backup recente para preservar a trava de envio do dia.
+- Em simulação, o processo não carrega o Baileys. O agendamento evita despertar fora da janela e o painel reduz consultas, especialmente quando a aba está oculta.
 
 ### Segurança e riscos do WhatsApp
 
@@ -40,7 +54,9 @@ A geração rejeita perguntas com a mesma forma normalizada já registrada e fil
 
 ## Render gratuito
 
-**A arquitetura não atende aos requisitos de produção no plano gratuito do Render.**
+O serviço independente **bomdiaia** roda em **simulação** no workspace **My Workspace**, com Docker, a branch `dev/bomdiaia`, cookies HTTPS e health check em `/healthz`. O serviço está disponível em [bomdiaia.onrender.com](https://bomdiaia.onrender.com). A senha foi gerada na criação e está em `ADMIN_PASSWORD` na [página de ambiente do serviço](https://dashboard.render.com/web/srv-dci6ljqvcj2c73ehqiag/env). Consulte ou substitua o valor diretamente lá.
+
+**A arquitetura segue sem atender aos requisitos de produção no plano gratuito do Render.**
 
 | Recurso | Impacto |
 |---|---|
@@ -51,9 +67,15 @@ A geração rejeita perguntas com a mesma forma normalizada já registrada e fil
 | Bancos gratuitos | O Postgres gratuito expira após 30 dias. O Key Value gratuito não persiste dados em disco. Trocar o banco também deixaria o problema da suspensão do processo em aberto. |
 | Uso sem cartão | A documentação prevê suspensão de serviços gratuitos quando certas cotas são excedidas e não há método de pagamento. Horas gratuitas são compartilhadas pelo workspace. |
 
-Pelo MCP, o workspace **My Workspace** tinha o serviço web **headbop-ai**. Nenhum recurso foi criado. A configuração disponível para implantação é o Docker Compose com volume persistente. O repositório não inclui `render.yaml`, pois um Blueprint gratuito para esta arquitetura perderia dados ou pararia o agendamento. A hospedagem de produção requer um host sempre ativo com disco persistente que satisfaça as condições de custo e cadastro do usuário.
+O Render mantém a configuração de ambiente e perde o banco SQLite local ao suspender, reiniciar ou implantar. Faça backup das configurações de teste que quiser guardar. O serviço existente **headbop-ai** ficou fora da implantação. A configuração de produção disponível é o Docker Compose com volume persistente e requer um host sempre ativo.
 
 [Plano gratuito](https://render.com/docs/free) · [Discos](https://render.com/docs/disks) · [Cron Jobs](https://render.com/docs/cronjobs) · [Workflows](https://render.com/docs/workflows)
+
+### Alternativas examinadas
+
+- **Cloudflare Workers + D1** oferece cotas gratuitas para armazenamento e tem agendamento por Cron Triggers. O D1 exige um adaptador de persistência e o Workers usa outro runtime. O Docker e a sessão Baileys contínua não foram validados nessa arquitetura. [D1](https://developers.cloudflare.com/d1/platform/pricing/) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [Compatibilidade Node.js](https://developers.cloudflare.com/workers/runtime-apis/nodejs/)
+- **GitHub Actions** oferece execução agendada sujeita a atrasos, e workflows públicos inativos podem ter agendamentos desativados. Os jobs não substituem o processo do WhatsApp nem o volume SQLite do Render. [Agendamento no GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+- **Um host existente sempre ativo** permite usar o Docker Compose e um volume próprio sem comprar outro serviço, quando esse host já está disponível. Nenhum host gratuito que mantenha a sessão e os agendamentos de ponta a ponta foi validado.
 
 ## Referência técnica
 

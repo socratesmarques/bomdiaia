@@ -8,6 +8,8 @@ const toggle = byId('toggle');
 const connect = byId('connect');
 let state;
 let saving = false;
+let alertThrough = 0;
+let notifiedThrough;
 
 const links = {
   idle: ['Desconectado', 'Abra o WhatsApp no celular e tenha o aparelho à mão para conectar.'],
@@ -19,7 +21,11 @@ const links = {
   storage_error: ['Erro ao salvar sessão', 'Verifique o volume de dados antes de reconectar.'],
   simulation: ['Simulação', 'A simulação usa exemplos locais e mantém o WhatsApp desconectado.'],
 };
-const deliveryLabels = { sent: 'Envio registrado', simulated: 'Simulada', uncertain: 'Resultado incerto' };
+const deliveryLabels = {
+  submitted: 'Aguardando confirmação', sent: 'Aceita pelo WhatsApp', delivered: 'Entregue',
+  read: 'Lida', simulated: 'Simulada', uncertain: 'Resultado incerto', failed: 'Falha confirmada',
+};
+const sources = { groq: 'Groq', fallback: 'Mensagem de reserva', simulation: 'Simulação' };
 const logLabels = {
   wa_online: 'WhatsApp conectado',
   wa_logged_out: 'Sessão revogada. Conecte novamente com o QR Code.',
@@ -33,9 +39,14 @@ const logLabels = {
   groq_http: 'Groq retornou erro HTTP',
   groq_unavailable: 'Groq indisponível ou resposta demorou demais',
   groq_no_unique_message: 'Groq não gerou uma pergunta nova no formato esperado',
-  simulation_exhausted: 'Todas as perguntas locais foram usadas',
+  local_catalog_exhausted: 'Sem perguntas de reserva inéditas para os assuntos escolhidos',
   generation_failed: 'Falha durante a geração da mensagem',
-  delivery_sent: 'Envio aceito pelo cliente WhatsApp',
+  delivery_submitted: 'Mensagem submetida ao WhatsApp',
+  delivery_fallback: 'Usada uma mensagem de reserva',
+  delivery_failed: 'WhatsApp informou falha no envio',
+  receipt_storage_failed: 'Falha ao gravar confirmação do WhatsApp',
+  schedule_missed: 'A janela de envio terminou sem uma tentativa confirmada',
+  backup_failed: 'Falha ao criar o backup',
   delivery_uncertain: 'Envio incerto. A tentativa de hoje não será repetida.',
   delivery_simulated: 'Envio simulado gravado',
   scheduler_failed: 'Falha ao executar o agendamento',
@@ -51,9 +62,10 @@ function feedback(text, error = false) {
 }
 
 function fillForm() {
-  for (const name of ['phone', 'time', 'style', 'model']) controls[name].value = state.settings[name];
+  for (const name of ['phone', 'time', 'style', 'model', 'tone']) controls[name].value = state.settings[name];
   controls.consent.checked = state.settings.consent;
   for (const day of controls.days) day.checked = state.settings.days.includes(Number(day.value));
+  for (const topic of controls.topics) topic.checked = state.settings.topics.includes(topic.value);
   controls.groqKey.value = '';
   controls.removeGroqKey.checked = false;
 }
@@ -119,12 +131,73 @@ function showItems(id, rows, empty, render) {
 }
 
 async function refreshLists() {
-  const [history, logs] = await Promise.all([api('history'), api('logs')]);
+  const [history, logs, alerts, missed] = await Promise.all([api('history'), api('logs'), api('alerts'), api('missed')]);
   showItems('history-items', history, 'Nenhuma tentativa registrada.', item =>
-    [deliveryLabels[item.status] ?? item.status, item.greeting + ' ' + item.question]);
+    [[deliveryLabels[item.status] ?? item.status, sources[item.source]].filter(Boolean).join(' · '), item.greeting + ' ' + item.question]);
+  showItems('missed-items', missed.map(item => ({ timestamp: item.day + 'T13:01:00Z' })),
+    'Nenhuma janela perdida registrada.', () => ['Envio ficou fora da janela', '']);
   showItems('log-items', logs, 'Nenhum evento registrado.', item =>
     [logLabels[item.code] ?? item.code, item.detail ? 'Código ' + item.detail : '']);
+  showItems('alert-items', alerts, 'Nenhum alerta pendente.', item => [logLabels[item.code] ?? item.code, '']);
+  alertThrough = alerts[0]?.id ?? 0;
+  byId('ack-alerts').disabled = !alertThrough;
+  byId('alert-count').hidden = !alerts.length;
+  byId('alert-count').textContent = String(alerts.length);
+  const newer = alerts.find(alert => alert.id > notifiedThrough);
+  if (newer && globalThis.Notification?.permission === 'granted') {
+    try { new Notification('BomDiaIA', { body: logLabels[newer.code] ?? 'Há um alerta no painel.' }); } catch { /* Badge remains available. */ }
+  }
+  notifiedThrough = Math.max(notifiedThrough ?? 0, alertThrough);
 }
+
+byId('ack-alerts').addEventListener('click', async () => {
+  try {
+    await api('alerts/ack', 'POST', { through: alertThrough });
+    await refreshLists();
+  } catch (error) {
+    feedback(error.message, true);
+  }
+});
+
+byId('enable-notifications').addEventListener('click', async () => {
+  try {
+    if (!globalThis.Notification) return feedback('Use os alertas do painel neste navegador.');
+    const permission = await Notification.requestPermission();
+    feedback(permission === 'granted' ? 'Notificações do navegador ativadas.' : 'Os alertas continuam disponíveis no painel.');
+  } catch {
+    feedback('Use os alertas do painel neste navegador.');
+  }
+});
+
+async function diagnostics() {
+  const button = byId('refresh-diagnostics');
+  button.disabled = true;
+  try {
+    const info = await api('diagnostics');
+    const pairs = [
+      ['Armazenamento', info.status === 'ok' ? 'Disponível' : 'Indisponível'],
+      ['WhatsApp', links[info.whatsapp]?.[0] ?? info.whatsapp],
+      ['Chave Groq', info.groqConfigured ? 'Configurada' : 'Pendente'],
+      ['Última verificação da agenda', info.lastScheduleCheck ? date.format(new Date(info.lastScheduleCheck)) : 'Pendente'],
+      ['Tempo no ar', info.uptimeSeconds + ' s'],
+      ['Memória residente', info.memoryMiB + ' MiB'],
+      ['CPU acumulada', info.cpuSeconds + ' s'],
+      ['Banco SQLite', info.databaseKiB + ' KiB'],
+    ];
+    byId('diagnostic-values').replaceChildren(...pairs.flatMap(([label, value]) => {
+      const term = document.createElement('dt');
+      const item = document.createElement('dd');
+      term.textContent = label;
+      item.textContent = value;
+      return [term, item];
+    }));
+  } catch (error) {
+    feedback(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+byId('refresh-diagnostics').addEventListener('click', diagnostics);
 
 async function save(settings, fill) {
   if (!state || saving) return;
@@ -152,6 +225,7 @@ form.addEventListener('submit', event => {
   const key = fields.get('groqKey').trim();
   save({
     phone: fields.get('phone').trim(), time: fields.get('time'), days: fields.getAll('days').map(Number),
+    tone: fields.get('tone'), topics: fields.getAll('topics'),
     style: fields.get('style'), model: fields.get('model').trim(), consent: fields.has('consent'),
     active: state.settings.active, ...(key ? { groqKey: key } : {}), removeGroqKey: fields.has('removeGroqKey'),
   }, true);
@@ -177,7 +251,7 @@ byId('preview').addEventListener('click', async () => {
   button.disabled = true;
   try {
     const message = await api('preview', 'POST');
-    example.textContent = message.greeting + '\n\n' + message.question;
+    example.textContent = [sources[message.source], message.greeting + '\n\n' + message.question].filter(Boolean).join('\n\n');
     example.hidden = false;
   } catch (error) {
     feedback(error.message, true);
@@ -194,20 +268,28 @@ byId('logout').addEventListener('click', async () => {
   }
 });
 
-async function refresh(initial = false, count = 0) {
+let lastLists = 0;
+let refreshDelay = 12_000;
+async function refresh() {
   try {
-    const current = await api('state');
+    if (document.hidden) return;
+    const current = await api(state ? 'link' : 'state');
     if (!state) {
       state = current;
       fillForm();
       showSettings();
+      void diagnostics();
     }
+    refreshDelay = ['qr', 'connecting', 'retrying'].includes(current.whatsapp) ? 2000 : 12_000;
     await showLink(current.whatsapp);
-    if (initial || count % 5 === 0) await refreshLists();
+    if (Date.now() - lastLists >= 24_000) {
+      lastLists = Date.now();
+      await refreshLists();
+    }
   } catch (error) {
     feedback(error.message, true);
   } finally {
-    setTimeout(() => void refresh(false, count + 1), 3000);
+    setTimeout(() => void refresh(), refreshDelay);
   }
 }
-void refresh(true);
+void refresh();

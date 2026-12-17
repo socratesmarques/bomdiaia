@@ -15,7 +15,7 @@
 }
 body { margin: 0; }
 a { color: inherit; }
-button, input, textarea { font: inherit; }
+button, input, textarea, select { font: inherit; }
 button {
   background: var(--green); color: white; border: 1px solid transparent;
   padding: .65rem 1.15rem; border-radius: .55rem; cursor: pointer; font-weight: 700;
@@ -59,7 +59,7 @@ h2 { font-size: 1.75rem; line-height: 1.2; letter-spacing: -.025em; }
 form { margin-top: .9rem; display: grid; gap: .65rem; }
 form > button { justify-self: start; margin-top: .35rem; }
 label, legend { font-weight: 700; font-size: .9rem; }
-input:not([type=checkbox]), textarea {
+input:not([type=checkbox]), textarea, select {
   width: 100%; padding: .55rem .7rem; border: 1px solid #a9bab0;
   border-radius: .4rem; color: var(--ink); background: #fff; min-width: 0;
 }
@@ -87,6 +87,12 @@ blockquote { white-space: pre-wrap; overflow-wrap: anywhere; margin: 1rem 0 0; p
 .items time { font-size: .8rem; font-variant-numeric: tabular-nums; }
 .items p { margin: .2rem 0 0; overflow-wrap: anywhere; }
 .items strong { color: var(--ink); }
+.secondary, .download { background: #fff; color: var(--green); border: 1px solid #a9bab0; }
+.secondary:not(:disabled):hover, .download:hover { background: var(--horizon); }
+.download { display: inline-block; text-decoration: none; border-radius: .55rem; padding: .6rem .85rem; font-weight: 700; }
+#alert-count { background: var(--sun); color: var(--ink); border-radius: 1rem; padding: .05rem .35rem; font-weight: 700; }
+.diagnostic-values { display: grid; grid-template-columns: minmax(9rem, 1fr) 1fr; gap: .35rem 1rem; }
+.diagnostic-values dd { margin: 0; color: var(--muted); }
 #feedback { color: var(--green); min-height: 1.5rem; margin: .6rem 0; }
 #feedback.error { color: #952b25; }
 .login { display: grid; min-height: 100dvh; place-items: center; padding: 1rem; background: var(--horizon); }

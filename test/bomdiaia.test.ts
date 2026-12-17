@@ -5,7 +5,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { type WASocket, DisconnectReason } from 'baileys';
+import { type WASocket, DisconnectReason, WAMessageStatus } from 'baileys';
+import { encryptedBackup, restoreBackup } from '../src/backup.js';
+import { nearMeaning } from '../src/content.js';
+import { failureNotifier } from '../src/notifications.js';
 import { fingerprint, Generator } from '../src/groq.js';
 import { Scheduler } from '../src/scheduler.js';
 import { defaults, dueDay, parseSettings, type Settings } from '../src/settings.js';
@@ -94,12 +97,12 @@ test('o adaptador retira QR ao conectar e descarta sessão revogada', async t =>
   assert.equal(await link.qrImage(), undefined);
   assert.equal(link.status, 'online');
   const send = await link.prepare(settings.phone);
-  await send('mensagem de teste');
+  await send('mensagem de teste', 'test');
   await assert.rejects(link.prepare('+5585888888888'));
   ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } });
   assert.equal(link.status, 'idle');
   assert.equal(store.read('wa/credentials'), undefined);
-  await assert.rejects(send('mensagem após a desconexão'));
+  await assert.rejects(send('mensagem após a desconexão', 'test'));
 });
 
 test('reinício após o QR usa as credenciais persistidas em um novo socket', async t => {
@@ -197,7 +200,7 @@ test('o agendador tenta novamente depois de uma falha anterior ao envio', async 
   assert.equal(calls, 1);
   now = new Date(at.getTime() + 300_000);
   await scheduler.tick();
-  assert.equal(store.history()[0].status, 'sent');
+  assert.equal(store.history()[0].status, 'submitted');
 });
 
 test('a Groq recebe o contexto, mas o contato não sai da aplicação', async t => {
@@ -210,12 +213,133 @@ test('a Groq recebe o contexto, mas o contato não sai da aplicação', async t 
     assert.equal(url, 'https://api.groq.com/openai/v1/chat/completions');
     assert.equal(String(options?.body).includes(settings.phone), false);
     assert.ok(String(options?.body).includes(message.question));
-    return Response.json({ choices: [{ message: { content: JSON.stringify(requests === 1 ? message : fresh) } }] });
+    const content = requests === 1 ? message : requests === 2 ? fresh : { repetida: false };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
   });
-  assert.deepEqual(await generator.generate('real'), fresh);
-  assert.equal(requests, 2);
-  const limited = new Generator(store, 'fake', async () => new Response('', { status: 429 }));
-  await assert.rejects(limited.generate('real'), { code: 'groq_http', status: 429 });
+  const generated = await generator.generate('real');
+  assert.equal(generated.question, fresh.question);
+  assert.equal(generated.greeting, fresh.greeting);
+  assert.equal(generated.source, 'groq');
+  assert.equal(requests, 3);
+  let limitedCalls = 0;
+  const limited = new Generator(store, 'fake', async () => {
+    limitedCalls++;
+    return new Response('', { status: 429 });
+  });
+  assert.equal((await limited.generate('real')).source, 'fallback');
+  assert.equal((await limited.generate('real')).source, 'fallback');
+  assert.equal(limitedCalls, 1);
+});
+
+test('perguntas parecidas são comparadas com sinônimos e assuntos respeitam o tom', async t => {
+  assert.equal(nearMeaning('Que brincadeira da infância você adorava?', 'Qual jogo de criança você adorava?'), true);
+  assert.equal(nearMeaning('Que brincadeira da infância você adorava?', 'Que ave você gostaria de observar?'), false);
+  const store = memory(t);
+  store.write('config', JSON.stringify({ settings: { ...settings, topics: ['natureza'], tone: 'breve' }, revision: 2 }));
+  const generator = new Generator(store);
+  const result = await generator.generate('real');
+  assert.match(result.concept ?? '', /^natureza-/);
+  assert.match(result.greeting, /^Bom dia[!,]/);
+  assert.equal(result.source, 'fallback');
+  assert.ok(store.alerts().some(alert => alert.code === 'groq_missing'));
+});
+
+test('uma pergunta com vocabulário diferente pode ser recusada pelo filtro semântico', async t => {
+  const store = memory(t);
+  store.reserve('2026-12-13', 'real', message, fingerprint(message.question));
+  const rejected = { ...message, question: 'O que anda intrigando a sua cabeça?' };
+  const accepted = { ...message, question: 'Em qual bairro você abriria uma livraria?' };
+  const responses = [rejected, { repetida: true }, accepted, { repetida: false }];
+  const generator = new Generator(store, 'fake', async () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(responses.shift()) } }] }));
+  assert.equal((await generator.generate('real')).question, accepted.question);
+  assert.equal(responses.length, 0);
+});
+
+test('webhook envia um alerta limitado a código e horário, sem repetir a mesma falha', async () => {
+  let calls = 0;
+  const notify = failureNotifier('https://example.com/alerts', 'test-token', async (_url, options) => {
+    calls++;
+    assert.equal(options?.redirect, 'error');
+    assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer test-token');
+    const body = JSON.parse(String(options?.body));
+    assert.deepEqual(Object.keys(body).sort(), ['event', 'service', 'timestamp']);
+    assert.equal(body.event, 'schedule_missed');
+    return new Response(null, { status: 204 });
+  });
+  notify?.('schedule_missed');
+  notify?.('schedule_missed');
+  notify?.('settings_saved');
+  assert.equal(calls, 1);
+});
+
+test('o cooldown do agendamento sobrevive a mudar de instância e janelas passadas ficam registradas', async t => {
+  const store = memory(t);
+  const link = { status: 'idle' as const, prepare: async () => assert.fail('offline') };
+  let now = at;
+  await new Scheduler(store, link, async () => message, 'real', () => now).tick();
+  now = new Date('2026-12-14T11:01:00Z');
+  await new Scheduler(store, link, async () => message, 'real', () => now).tick();
+  assert.equal(store.events().filter(item => item.code === 'wa_waiting_for_connection').length, 1);
+  now = new Date('2026-12-15T10:00:00Z');
+  await new Scheduler(store, link, async () => message, 'real', () => now).tick();
+  assert.deepEqual(store.missedHistory('real').map(item => item.day), ['2026-12-14']);
+  assert.deepEqual(store.history(), []);
+});
+
+test('recibos de mensagens próprias só avançam o status da tentativa associada', t => {
+  const store = memory(t);
+  const ev = new EventEmitter();
+  const socket = { ev, end() {} } as unknown as WASocket;
+  const link = new WhatsAppLink(store, false, () => socket);
+  t.after(() => link.stop());
+  link.connect();
+  store.reserve('2026-12-14', 'real', message, fingerprint(message.question), 'known');
+  function update(id: string, status: number, fromMe = true) {
+    ev.emit('messages.update', [{ key: { id, fromMe }, update: { status } }]);
+  }
+  update('unrelated', WAMessageStatus.READ);
+  update('known', WAMessageStatus.READ, false);
+  assert.equal(store.history()[0].status, 'uncertain');
+  update('known', WAMessageStatus.SERVER_ACK);
+  store.finalize('2026-12-14', 'submitted');
+  assert.equal(store.history()[0].status, 'sent');
+  update('known', WAMessageStatus.DELIVERY_ACK);
+  update('known', WAMessageStatus.SERVER_ACK);
+  assert.equal(store.history()[0].status, 'delivered');
+  update('known', WAMessageStatus.READ);
+  assert.equal(store.history()[0].status, 'read');
+});
+
+test('backup cifrado restaura o histórico e a sessão com envios pausados', async t => {
+  const { writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bomdiaia-backup-test-'));
+  const key = randomBytes(32);
+  const source = new Store(join(dir, 'current.sqlite'), key);
+  t.after(() => {
+    source.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  source.write('config', JSON.stringify({ settings, revision: 1 }));
+  source.write('wa/credentials', 'sessao-de-teste');
+  source.reserve('2026-12-14', 'real', message, fingerprint(message.question));
+  const archive = await encryptedBackup(source, key);
+  assert.equal(archive.includes(Buffer.from(message.question)), false);
+  const file = join(dir, 'archive.bomdiaia');
+  writeFileSync(file, archive);
+  const output = join(dir, 'restored');
+  assert.throws(() => restoreBackup(file, output, randomBytes(32)), /Chave incorreta/);
+  restoreBackup(file, output, key);
+  assert.throws(() => restoreBackup(file, output, key), /EEXIST/);
+  const restored = new Store(join(output, 'bomdiaia.sqlite'), key);
+  try {
+    assert.equal(restored.read('wa/credentials'), 'sessao-de-teste');
+    assert.equal(restored.config().settings.active, false);
+    assert.equal(restored.config().settings.consent, false);
+    assert.equal(restored.history()[0].question, message.question);
+  } finally {
+    restored.close();
+  }
 });
 
 test('painel protege QR, dados e alterações, sem devolver chave Groq', async t => {
@@ -223,6 +347,7 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   const app = webApp({
     store, wa: { status: 'qr', connect() {}, stop() {}, qrImage: async () => 'synthetic', prepare: async () => assert.fail() },
     generator: new Generator(store), mode: 'simulation', password: 'fake-password-for-test', secureCookie: true,
+    downloadBackup: async () => Buffer.from('arquivo-cifrado-simulado'),
   });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
@@ -237,7 +362,7 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   });
   assert.equal((await request('/', { redirect: 'manual' })).status, 302);
   assert.equal((await request('/assets/panel.html')).status, 404);
-  for (const path of ['qr', 'logs', 'history', 'state'])
+  for (const path of ['qr', 'logs', 'history', 'state', 'alerts', 'diagnostics', 'backup'])
     assert.equal((await request('/api/' + path)).status, 401);
   assert.equal((await post('fake-password-for-test', false)).status, 403);
   assert.equal((await post('bad-password')).status, 401);
@@ -247,11 +372,22 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   assert.match(rawCookie, /HttpOnly/);
   assert.match(rawCookie, /SameSite=Strict/);
   assert.match(rawCookie, /Secure/);
+  assert.match(rawCookie, /^__Host-bomdiaia_session=/);
   const cookie = rawCookie.split(';')[0];
   const headers = { Cookie: cookie, 'X-BomDiaIA': '1', 'Content-Type': 'application/json' };
   const qr = await request('/api/qr', { headers });
   assert.equal(qr.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await qr.json(), { image: 'synthetic' });
+  assert.equal((await request('/healthz')).status, 200);
+  const backup = await request('/api/backup', { headers });
+  assert.match(backup.headers.get('content-disposition') ?? '', /attachment/);
+  assert.equal(await backup.text(), 'arquivo-cifrado-simulado');
+  store.record('error', 'delivery_failed');
+  const alerts = await (await request('/api/alerts', { headers })).json();
+  assert.equal(alerts[0].code, 'delivery_failed');
+  const ack = await request('/api/alerts/ack', { method: 'POST', headers, body: JSON.stringify({ through: alerts[0].id }) });
+  assert.equal(ack.status, 200);
+  assert.deepEqual(store.alerts(), []);
   const groqKey = 'gsk_not-a-real-secret-test';
   const save = () => request('/api/settings', {
     method: 'PUT', headers, body: JSON.stringify({ ...settings, groqKey, revision: 1 }),

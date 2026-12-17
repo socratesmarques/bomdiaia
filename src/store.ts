@@ -1,19 +1,25 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import pino from 'pino';
 import { defaults, type Settings } from './settings.js';
 
 export type Mode = 'real' | 'simulation';
-export type DeliveryStatus = 'attempting' | 'sent' | 'simulated' | 'uncertain';
-export interface Message { greeting: string; question: string }
+export type DeliveryStatus = 'attempting' | 'submitted' | 'sent' | 'delivered' | 'read' | 'simulated' | 'uncertain' | 'failed';
+export type Receipt = 'sent' | 'delivered' | 'read' | 'failed';
+export interface Message {
+  greeting: string;
+  question: string;
+  source?: 'groq' | 'fallback' | 'simulation';
+  concept?: string;
+}
 export interface Delivery extends Message {
-  day: string; mode: Mode; status: DeliveryStatus; timestamp: string;
+  day: string; mode: Mode; status: DeliveryStatus; timestamp: string; updated_at: string | null;
 }
 
 export class Store {
   private readonly db: DatabaseSync;
 
-  constructor(path: string, private readonly key: Buffer) {
+  constructor(path: string, private readonly key: Buffer, readonly notify?: (code: string) => void) {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
@@ -29,7 +35,25 @@ export class Store {
         id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, level TEXT NOT NULL,
         code TEXT NOT NULL, detail INTEGER
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS schedule_slots (
+        day TEXT NOT NULL, mode TEXT NOT NULL, revision INTEGER NOT NULL,
+        next_at INTEGER NOT NULL, missed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(day, mode)
+      ) STRICT;
     `);
+    if (this.db.prepare('PRAGMA user_version').get()?.user_version === 0) {
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE deliveries ADD COLUMN source TEXT;
+        ALTER TABLE deliveries ADD COLUMN concept TEXT;
+        ALTER TABLE deliveries ADD COLUMN message_id TEXT;
+        ALTER TABLE deliveries ADD COLUMN updated_at TEXT;
+        CREATE UNIQUE INDEX deliveries_message_id ON deliveries(message_id) WHERE message_id IS NOT NULL;
+        UPDATE deliveries SET status = 'submitted' WHERE status = 'sent';
+        PRAGMA user_version = 1;
+        COMMIT;
+      `);
+    }
     try {
       if (this.read('key-check') === undefined) this.write('key-check', 'BomDiaIA');
     } catch {
@@ -39,6 +63,16 @@ export class Store {
   }
 
   close() { this.db.close(); }
+
+  healthy() { return this.db.prepare('SELECT 1 FROM vault LIMIT 1').get() !== undefined; }
+
+  async snapshot(path: string) { await backup(this.db, path); }
+
+  databaseBytes() {
+    const pages = Number(this.db.prepare('PRAGMA page_count').get()?.page_count);
+    const pageBytes = Number(this.db.prepare('PRAGMA page_size').get()?.page_size);
+    return pages * pageBytes;
+  }
 
   read(name: string): string | undefined {
     const row = this.db.prepare('SELECT value FROM vault WHERE name = ?').get(name);
@@ -79,7 +113,9 @@ export class Store {
 
   config(): { settings: Settings; revision: number; groqKey?: string } {
     const raw = this.read('config');
-    return raw ? JSON.parse(raw) : { settings: defaults, revision: 0 };
+    if (!raw) return { settings: defaults, revision: 0 };
+    const config = JSON.parse(raw);
+    return { ...config, settings: { ...defaults, ...config.settings } };
   }
 
   initializeMode(mode: Mode) {
@@ -101,23 +137,61 @@ export class Store {
     return Boolean(this.db.prepare('SELECT 1 FROM deliveries WHERE mode = ? AND fingerprint = ?').get(mode, fingerprint));
   }
 
-  reserve(day: string, mode: Mode, message: Message, fingerprint: string) {
-    return Boolean(this.db.prepare('INSERT OR IGNORE INTO deliveries VALUES (?, ?, ?, ?, ?, ?, ?)')
+  reserve(day: string, mode: Mode, message: Message, fingerprint: string, id?: string) {
+    return Boolean(this.db.prepare(`INSERT OR IGNORE INTO deliveries
+      (day, mode, status, greeting, question, fingerprint, timestamp, source, concept, message_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(day, mode, mode === 'real' ? 'attempting' : 'simulated', message.greeting, message.question,
-        fingerprint, new Date().toISOString()).changes);
+        fingerprint, new Date().toISOString(), message.source ?? null, message.concept ?? null, id ?? null).changes);
   }
 
-  finalize(day: string, status: 'sent' | 'uncertain') {
-    this.db.prepare("UPDATE deliveries SET status = ? WHERE day = ? AND mode = 'real'").run(status, day);
+  finalize(day: string, status: 'submitted' | 'uncertain') {
+    this.db.prepare("UPDATE deliveries SET status = ?, updated_at = ? WHERE day = ? AND mode = 'real' AND status = 'attempting'")
+      .run(status, new Date().toISOString(), day);
   }
 
-  recent(mode: Mode, limit = 20) {
-    return this.db.prepare('SELECT question FROM deliveries WHERE mode = ? ORDER BY day DESC LIMIT ?').all(mode, limit)
-      .map(row => String(row.question));
+  receipt(id: string, status: Receipt) {
+    const predecessors: Record<Receipt, string[]> = {
+      failed: ['attempting', 'submitted', 'uncertain'],
+      sent: ['attempting', 'submitted', 'uncertain', 'failed'],
+      delivered: ['attempting', 'submitted', 'uncertain', 'failed', 'sent'],
+      read: ['attempting', 'submitted', 'uncertain', 'failed', 'sent', 'delivered'],
+    };
+    const states = predecessors[status];
+    return Boolean(this.db.prepare(`UPDATE deliveries SET status = ?, updated_at = ?
+      WHERE mode = 'real' AND message_id = ? AND status IN (${states.map(() => '?').join(',')})`)
+      .run(status, new Date().toISOString(), id, ...states).changes);
+  }
+
+  messageContext(mode: Mode) {
+    return this.db.prepare('SELECT question, concept FROM deliveries WHERE mode = ? ORDER BY day DESC LIMIT 60')
+      .all(mode) as Array<{ question: string; concept: string | null }>;
   }
 
   history() {
-    return this.db.prepare("SELECT day, mode, CASE status WHEN 'attempting' THEN 'uncertain' ELSE status END AS status, greeting, question, timestamp FROM deliveries ORDER BY timestamp DESC LIMIT 60").all() as unknown as Delivery[];
+    return this.db.prepare(`SELECT day, mode, CASE status WHEN 'attempting' THEN 'uncertain' ELSE status END AS status,
+      greeting, question, timestamp, updated_at, source FROM deliveries ORDER BY timestamp DESC LIMIT 60`)
+      .all() as unknown as Delivery[];
+  }
+
+  delayAttempt(day: string, mode: Mode, revision: number, now: number) {
+    return Boolean(this.db.prepare(`
+      INSERT INTO schedule_slots(day, mode, revision, next_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(day, mode) DO UPDATE SET revision = excluded.revision, next_at = excluded.next_at
+      WHERE missed = 0 AND (revision != excluded.revision OR next_at <= ?)
+    `).run(day, mode, revision, now + 5 * 60_000, now).changes);
+  }
+
+  missed(day: string, mode: Mode, revision: number) {
+    return Boolean(this.db.prepare(`
+      INSERT INTO schedule_slots(day, mode, revision, next_at, missed)
+      SELECT ?, ?, ?, 0, 1 WHERE NOT EXISTS (SELECT 1 FROM deliveries WHERE day = ? AND mode = ?)
+      ON CONFLICT(day, mode) DO UPDATE SET missed = 1 WHERE missed = 0
+    `).run(day, mode, revision, day, mode).changes);
+  }
+
+  missedHistory(mode: Mode) {
+    return this.db.prepare('SELECT day FROM schedule_slots WHERE mode = ? AND missed = 1 ORDER BY day DESC LIMIT 30').all(mode);
   }
 
   record(level: 'info' | 'warn' | 'error', code: string, detail?: number) {
@@ -127,7 +201,17 @@ export class Store {
   }
 
   events() {
-    return this.db.prepare('SELECT timestamp, level, code, detail FROM events ORDER BY id DESC LIMIT 80').all();
+    return this.db.prepare('SELECT id, timestamp, level, code, detail FROM events ORDER BY id DESC LIMIT 80').all();
+  }
+
+  alerts() {
+    const seen = Number(this.read('alerts/seen') ?? 0);
+    return this.db.prepare("SELECT id, timestamp, level, code, detail FROM events WHERE level IN ('warn', 'error') AND id > ? ORDER BY id DESC LIMIT 30").all(seen);
+  }
+
+  dismissAlerts(through: number) {
+    const current = Number(this.read('alerts/seen') ?? 0);
+    if (through > current) this.write('alerts/seen', String(through));
   }
 }
 
@@ -140,4 +224,5 @@ export function eventLog(store: Store, level: 'info' | 'warn' | 'error', code: s
   } catch {
     logger.error({ event: 'storage_log_failed' });
   }
+  if (level !== 'info') store.notify?.(code);
 }

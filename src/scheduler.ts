@@ -20,13 +20,14 @@ export class Scheduler {
   ) {}
 
   start() {
+    if (this.mode === 'validation') return;
     this.tasks = ['* 7-9 * * *', '0,1 10 * * *'].map(expression =>
       cron.schedule(expression, () => this.tick(), { timezone, noOverlap: true }));
     void this.tick();
   }
 
   tick() {
-    if (this.stopped) return Promise.resolve();
+    if (this.stopped || this.mode === 'validation') return Promise.resolve();
     this.pending ??= this.run().catch(() => eventLog(this.store, 'error', 'scheduler_failed'))
       .finally(() => { this.pending = undefined; });
     return this.pending;

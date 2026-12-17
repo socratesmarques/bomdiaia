@@ -42,11 +42,13 @@ export function retryDelay(status: number | undefined, attempt: number) {
   return status === DisconnectReason.restartRequired ? 500 : Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6));
 }
 
-type LinkStatus = 'idle' | 'connecting' | 'qr' | 'online' | 'retrying' | 'blocked' | 'storage_error' | 'simulation';
+type LinkStatus = 'idle' | 'connecting' | 'qr' | 'online' | 'retrying' | 'disconnecting' | 'blocked' | 'storage_error' | 'simulation';
 
 export interface WhatsApp {
   status: LinkStatus;
   connect(): void;
+  reconnect?(): boolean;
+  disconnect?(): Promise<boolean>;
   qrImage(): Promise<string | undefined>;
   prepare(phone: string): Promise<(message: string, id: string) => Promise<void>>;
   stop(): void;
@@ -85,6 +87,8 @@ export class WhatsAppLink implements WhatsApp {
       this.storageFailure();
       return;
     }
+    const restoring = Boolean(state.creds.me || state.creds.registered);
+    let showedQr = false;
     try {
       current = this.createSocket({
         auth: state, logger: silent, markOnlineOnConnect: false, syncFullHistory: false,
@@ -126,16 +130,20 @@ export class WhatsAppLink implements WhatsApp {
       if (qr) {
         this.qr = { value: qr, expires: Date.now() + 25_000 };
         this.status = 'qr';
+        if (!showedQr) eventLog(this.store, 'info', 'wa_qr_ready');
+        showedQr = true;
       }
       if (connection === 'open') {
         this.attempt = 0;
         this.qr = undefined;
         this.status = 'online';
         eventLog(this.store, 'info', 'wa_online');
+        if (restoring && !showedQr) eventLog(this.store, 'info', 'wa_session_recovered');
       }
       if (connection !== 'close') return;
       this.socket = undefined;
       this.qr = undefined;
+      if (this.status === 'disconnecting') return;
       const code = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       try {
         if (code === DisconnectReason.loggedOut) {
@@ -179,7 +187,40 @@ export class WhatsAppLink implements WhatsApp {
     if (this.qr === qr && qr.expires > Date.now()) return image;
   }
 
+  reconnect() {
+    if (this.stopped || this.status !== 'online' || !this.store.read(credentialName)) return false;
+    this.closeSocket();
+    this.retry(DisconnectReason.restartRequired);
+    eventLog(this.store, 'info', 'wa_session_recovery_started');
+    return true;
+  }
+
+  async disconnect() {
+    const socket = this.socket;
+    if (this.stopped || this.status !== 'online' || !socket) return false;
+    this.status = 'disconnecting';
+    try {
+      await socket.logout();
+    } catch {
+      this.status = this.socket === socket ? 'online' : 'blocked';
+      if (this.status === 'blocked') this.store.write('wa/blocked', 'logout_failed');
+      eventLog(this.store, 'warn', 'wa_disconnect_failed');
+      throw new Error('wa_disconnect_failed');
+    }
+    this.closeSocket();
+    try {
+      this.store.clearWhatsApp();
+    } catch {
+      this.storageFailure();
+      throw new Error('wa_storage_failed');
+    }
+    this.status = 'idle';
+    eventLog(this.store, 'info', 'wa_disconnected');
+    return true;
+  }
+
   async prepare(phone: string) {
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) throw new Error('wa_contact_invalid');
     const socket = this.socket;
     if (!socket || this.status !== 'online') throw new Error('wa_offline');
     const individualJid = phone.slice(1) + '@s.whatsapp.net';

@@ -11,6 +11,7 @@ let saving = false;
 let alertThrough = 0;
 let notifiedThrough;
 let previewing = false;
+let whatsappBusy = false;
 const modelLabels = new Map([...controls.model.options].map(option => [option.value, option.textContent]));
 
 const links = {
@@ -19,6 +20,7 @@ const links = {
   qr: ['Aguardando leitura', 'No celular, abra Aparelhos conectados e escolha Conectar um aparelho.'],
   online: ['Conectado', 'Contas conectadas retomam a sessão após reiniciar o aplicativo.'],
   retrying: ['Reconectando', 'Houve uma interrupção. O BomDiaIA está tentando voltar.'],
+  disconnecting: ['Desconectando', 'Aguarde o encerramento da sessão.'],
   blocked: ['Conexão interrompida', 'Consulte os registros antes de tentar conectar novamente.'],
   storage_error: ['Erro ao salvar sessão', 'Verifique o volume de dados antes de reconectar.'],
   simulation: ['Simulação', 'A simulação usa exemplos locais e mantém o WhatsApp desconectado.'],
@@ -33,6 +35,14 @@ const logLabels = {
   wa_logged_out: 'Sessão revogada. Conecte novamente com o QR Code.',
   wa_blocked: 'WhatsApp recusou a sessão',
   wa_reconnecting: 'WhatsApp reconectando',
+  wa_qr_ready: 'Código de pareamento disponível no painel',
+  wa_session_recovered: 'Sessão recuperada sem novo QR Code',
+  wa_session_recovery_started: 'Teste de recuperação da sessão iniciado',
+  wa_disconnected: 'Sessão local desconectada e removida',
+  wa_disconnect_failed: 'Falha ao desconectar o WhatsApp',
+  wa_test_contact_failed: 'Não foi possível confirmar o destinatário do teste',
+  wa_test_submitted: 'Mensagem de teste submetida ao WhatsApp',
+  wa_test_uncertain: 'Resultado do envio de teste incerto',
   wa_connect_failed: 'Falha ao abrir a conexão',
   wa_storage_failed: 'Falha ao gravar a sessão',
   wa_waiting_for_connection: 'Aguardando uma conexão para enviar',
@@ -77,24 +87,48 @@ function fillForm() {
 }
 
 function showSettings() {
-  byId('mode').textContent = state.mode === 'simulation' ? 'Modo de simulação' : 'Envio pelo WhatsApp';
+  const validation = state.mode === 'validation';
+  byId('mode').textContent = validation ? 'Validação do WhatsApp' : state.mode === 'simulation' ? 'Modo de simulação' : 'Envio pelo WhatsApp';
   byId('schedule').textContent = state.settings.time;
-  byId('activity').textContent = state.settings.active ? 'Envios ativos' : 'Envios pausados';
+  byId('activity').textContent = validation ? 'Agendamento bloqueado' : state.settings.active ? 'Envios ativos' : 'Envios pausados';
   byId('activity').classList.toggle('active', state.settings.active);
   byId('groq-state').textContent = state.groqConfigured ? 'Chave configurada' : 'Chave pendente';
   toggle.textContent = state.settings.active ? 'Pausar envios' : 'Ativar envios';
-  toggle.disabled = saving;
+  toggle.disabled = saving || validation;
+  toggle.hidden = validation;
+  byId('wa-validation').hidden = !validation;
+  showValidation();
   submit.disabled = saving;
   byId('preview').disabled = previewing;
   byId('preview-local').disabled = previewing;
   byId('test-groq').disabled = false;
 }
 
+function showValidation() {
+  if (state?.mode !== 'validation') return;
+  const online = state.whatsapp === 'online' && !whatsappBusy;
+  const authorized = state.settings.consent && state.settings.phone;
+  byId('wa-reconnect').disabled = !online;
+  byId('wa-disconnect').disabled = !online;
+  byId('wa-test').disabled = !online || !authorized || saving;
+  byId('wa-recipient').textContent = authorized
+    ? 'Destinatário autorizado: ' + state.settings.phone
+    : 'Salve o número e o consentimento do destinatário na configuração.';
+  const test = state.test;
+  byId('wa-test-status').textContent = test
+    ? 'Último teste: ' + (deliveryLabels[test.status] ?? test.status) + ' · ' + date.format(new Date(test.updated_at ?? test.timestamp))
+    : '';
+}
+
 async function showLink(status) {
   const view = links[status] ?? links.idle;
   byId('connection').textContent = view[0];
   byId('link-help').textContent = view[1];
-  connect.disabled = ['simulation', 'online', 'connecting', 'retrying', 'qr'].includes(status);
+  connect.disabled = ['simulation', 'online', 'connecting', 'retrying', 'qr', 'disconnecting'].includes(status);
+  if (state) {
+    state.whatsapp = status;
+    showValidation();
+  }
   const qr = byId('qr');
   const { image } = status === 'qr' ? await api('qr') : {};
   if (image) {
@@ -186,7 +220,8 @@ async function diagnostics() {
       ['Armazenamento', info.status === 'ok' ? 'Disponível' : 'Indisponível'],
       ['WhatsApp', links[info.whatsapp]?.[0] ?? info.whatsapp],
       ['Chave Groq', info.groqConfigured ? 'Configurada' : 'Pendente'],
-      ['Última verificação da agenda', info.lastScheduleCheck ? date.format(new Date(info.lastScheduleCheck)) : 'Pendente'],
+      ['Última verificação da agenda', info.schedulingBlocked ? 'Agendamento bloqueado'
+        : info.lastScheduleCheck ? date.format(new Date(info.lastScheduleCheck)) : 'Pendente'],
       ['Tempo no ar', info.uptimeSeconds + ' s'],
       ['Memória residente', info.memoryMiB + ' MiB'],
       ['CPU acumulada', info.cpuSeconds + ' s'],
@@ -239,6 +274,7 @@ form.addEventListener('submit', event => {
   }, true);
 });
 toggle.addEventListener('click', () => {
+  if (state.mode === 'validation') return;
   if (!state.settings.active && !state.settings.consent)
     return feedback('Salve um contato autorizado antes de ativar os envios.', true);
   void save({ ...state.settings, active: !state.settings.active }, false);
@@ -252,6 +288,39 @@ connect.addEventListener('click', async () => {
     connect.disabled = false;
     feedback(error.message, true);
   }
+});
+
+async function whatsappAction(action, body, success) {
+  if (whatsappBusy) return;
+  whatsappBusy = true;
+  showValidation();
+  const result = byId('wa-result');
+  result.textContent = '';
+  try {
+    const data = await api('whatsapp/' + action, 'POST', body);
+    if (data.test) state.test = data.test;
+    if (data.whatsapp) await showLink(data.whatsapp);
+    result.textContent = success;
+    await refreshLists();
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    whatsappBusy = false;
+    showValidation();
+  }
+}
+
+byId('wa-reconnect').addEventListener('click', () =>
+  void whatsappAction('reconnect', {}, 'Reconectando com a sessão salva. Confira o estado e os registros.'));
+byId('wa-disconnect').addEventListener('click', () => {
+  if (window.confirm('Desconectar o WhatsApp e remover a sessão local?'))
+    void whatsappAction('disconnect', { confirmed: true }, 'Sessão local removida. Confirme a remoção em Aparelhos conectados no celular.');
+});
+byId('wa-test').addEventListener('click', () => {
+  if (!state.settings.consent || !state.settings.phone) return;
+  if (!window.confirm('Enviar agora uma única mensagem de teste para ' + state.settings.phone + '?')) return;
+  void whatsappAction('test', { confirmed: true, revision: state.revision, requestId: crypto.randomUUID() },
+    'Tentativa registrada. A confirmação aparece no estado do teste.');
 });
 byId('test-groq').addEventListener('click', async () => {
   const button = byId('test-groq');
@@ -320,7 +389,8 @@ async function refresh() {
       showSettings();
       void diagnostics();
     }
-    refreshDelay = ['qr', 'connecting', 'retrying'].includes(current.whatsapp) ? 2000 : 12_000;
+    if (state.mode === 'validation') state.test = current.test;
+    refreshDelay = ['qr', 'connecting', 'retrying', 'disconnecting'].includes(current.whatsapp) ? 2000 : 12_000;
     await showLink(current.whatsapp);
     if (Date.now() - lastLists >= 24_000) {
       lastLists = Date.now();

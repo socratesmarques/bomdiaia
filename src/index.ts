@@ -22,15 +22,16 @@ async function main() {
   const key = dataKey(process.env.DATA_KEY);
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT inválida.');
-  const simulation = flag('SIMULATION', true);
+  const validation = flag('WHATSAPP_VALIDATION', false);
+  const simulation = !validation && flag('SIMULATION', true);
   const secureCookie = flag('SECURE_COOKIE', false);
-  const mode = simulation ? 'simulation' : 'real';
-  const verifyGroq = simulation && flag('GROQ_VERIFY_STARTUP', false);
+  const mode = validation ? 'validation' : simulation ? 'simulation' : 'real';
+  const verifyGroq = mode !== 'real' && flag('GROQ_VERIFY_STARTUP', false);
   const dir = resolve(process.env.DATA_DIR ?? './data');
   process.umask(0o077);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-  const notify = simulation ? undefined : failureNotifier(process.env.FAILURE_WEBHOOK_URL, process.env.FAILURE_WEBHOOK_TOKEN);
+  const notify = mode === 'real' ? failureNotifier(process.env.FAILURE_WEBHOOK_URL, process.env.FAILURE_WEBHOOK_TOKEN) : undefined;
   const store = new Store(join(dir, 'bomdiaia.sqlite'), key, notify);
   store.initializeMode(mode);
   const realLink = simulation ? undefined : new (await import('./whatsapp.js')).WhatsAppLink(store, false);
@@ -48,7 +49,7 @@ async function main() {
     settingsChanged: () => void scheduler.tick(),
   });
   const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {
-    logger.info({ event: 'app_ready', mode, port });
+    logger.info({ event: 'app_ready', mode, port, automaticWhatsApp: mode === 'real' });
     realLink?.restore();
     scheduler.start();
     if (verifyGroq) {

@@ -16,9 +16,20 @@ Com o mesmo `.env`, execute `docker compose up --build -d`. O volume nomeado `bo
 
 O Compose publica a porta somente no loopback do host. Para acesso remoto, use um túnel SSH ou um proxy HTTPS de confiança e ative `SECURE_COOKIE=true` quando o navegador acessar por HTTPS. O processo deve rodar continuamente em uma máquina sempre disponível para que o agendamento seja executado quando seu PC estiver desligado. Execute uma instância por sessão e tenha armazenamento local persistente. Para fazer backup, pare a instância e copie o diretório de dados completo. Separe o backup da chave.
 
+## Validar o WhatsApp sem envios automáticos
+
+Defina `WHATSAPP_VALIDATION=true` e reinicie o serviço. Esse modo tem prioridade sobre `SIMULATION`, conecta o Baileys real e bloqueia o agendador no servidor. A chave Groq e o modelo `openai/gpt-oss-20b` usam a mesma configuração da prévia.
+
+1. No painel autenticado, clique em **Conectar WhatsApp**. No seu celular, abra **Aparelhos conectados** e escaneie o QR do painel. O código expira e é renovado durante o pareamento. Aguarde o status **Conectado**.
+2. Clique em **Testar recuperação da sessão**. O aplicativo fecha o socket local e abre outro lendo a sessão criptografada. A recuperação é confirmada quando volta a **Conectado** sem um novo QR e aparece **Sessão recuperada sem novo QR Code** nos registros.
+3. Se quiser testar a entrega, salve um único destinatário que concordou em receber a mensagem de teste. Clique em **Confirmar envio de teste** e confirme o número. A ação envia uma mensagem identificada como teste e acompanha os recibos. Uma resposta ambígua aparece como **Resultado incerto** e não provoca reenvio automático.
+4. Clique em **Desconectar WhatsApp** e confirme para solicitar a remoção do dispositivo vinculado e apagar a sessão local. Verifique também em **Aparelhos conectados** no celular. Quando o dispositivo é removido pelo celular, o aplicativo descarta a sessão revogada.
+
+Recuperar um socket é diferente de recuperar um disco perdido. No Render gratuito, a recuperação pode ser testada enquanto a instância e o banco permanecem disponíveis. Após suspensão, reinicialização ou novo deploy, o SQLite local pode ser descartado e o pareamento deve ser refeito. Para testar reinicialização com os mesmos dados, use o Docker Compose com volume persistente.
+
 ## Ativar envios reais
 
-1. Pause o bot antes de trocar de modo e defina `SIMULATION=false` em `.env`. Reinicie a aplicação. Para Docker Compose, execute novamente `docker compose up -d` para aplicar o ambiente.
+1. Após autorização para habilitar a agenda, pause o bot antes de trocar de modo, defina `WHATSAPP_VALIDATION=false` e `SIMULATION=false` em `.env` e reinicie a aplicação. Para Docker Compose, execute novamente `docker compose up -d` para aplicar o ambiente.
 2. Obtenha autorização do contato para mensagens recorrentes. Registre no painel o número internacional completo, com o nono dígito se for o caso, e confirme o consentimento. A troca de modo pausa os envios e limpa a confirmação de consentimento. Se a pessoa revogar a autorização, desmarque a autorização ou pause os envios imediatamente.
 3. Configure `GROQ_API_KEY` no ambiente. Uma chave salva pelo painel é usada quando a variável de ambiente estiver ausente. O modelo padrão é `openai/gpt-oss-20b`. Escolha os assuntos, o tom e as instruções adicionais para a IA.
 4. Em **WhatsApp**, clique em **Conectar WhatsApp**. No celular, abra **Aparelhos conectados** e escaneie o QR. O acesso ao QR requer a mesma autenticação do painel. Se o WhatsApp revogar a sessão, conecte novamente pelo painel. Em caso de conflito de sessão, feche a outra instância antes de reconectar.
@@ -56,7 +67,7 @@ Se a Groq falhar, limitar requisições ou não produzir uma pergunta adequada e
 
 ## Render gratuito
 
-O serviço independente **bomdiaia** roda em **simulação** no workspace **My Workspace**, com Docker, a branch `dev/bomdiaia`, cookies HTTPS e health check em `/healthz`. O serviço está disponível em [bomdiaia.onrender.com](https://bomdiaia.onrender.com). A senha foi gerada na criação e está em `ADMIN_PASSWORD` na [página de ambiente do serviço](https://dashboard.render.com/web/srv-dci6ljqvcj2c73ehqiag/env). Consulte ou substitua o valor diretamente lá.
+O serviço independente **bomdiaia** roda em **validação do WhatsApp com agendamento bloqueado** no workspace **My Workspace**, com Docker, a branch `dev/bomdiaia`, cookies HTTPS e health check em `/healthz`. O serviço está disponível em [bomdiaia.onrender.com](https://bomdiaia.onrender.com). A senha está em `ADMIN_PASSWORD` na [página de ambiente do serviço](https://dashboard.render.com/web/srv-dci6ljqvcj2c73ehqiag/env). Consulte ou substitua o valor diretamente lá.
 
 Em simulação, `GROQ_VERIFY_STARTUP=true` opcionalmente verifica a conexão e gera uma prévia na inicialização. O log de sucesso identifica o modelo e a origem da prévia. Mantenha essa variável em `false` no uso habitual para evitar chamadas em cada reinício.
 

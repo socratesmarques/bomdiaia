@@ -95,6 +95,18 @@
         <p id="link-help">Conecte sua conta para enviar as mensagens programadas.</p>
         <button id="connect" disabled>Conectar WhatsApp</button>
         <img id="qr" width="272" height="272" alt="Código QR de pareamento do WhatsApp" hidden>
+        <div id="wa-validation" hidden>
+          <p>O agendamento está bloqueado. Para verificar a sessão salva, reconecte e aguarde voltar ao estado Conectado sem escanear outro código.</p>
+          <div class="days">
+            <button id="wa-reconnect" class="secondary" disabled>Testar recuperação da sessão</button>
+            <button id="wa-disconnect" class="secondary" disabled>Desconectar WhatsApp</button>
+          </div>
+          <h3>Teste individual</h3>
+          <p id="wa-recipient">Salve o número e o consentimento do destinatário na configuração.</p>
+          <button id="wa-test" class="secondary" disabled>Confirmar envio de teste</button>
+          <p id="wa-result" role="status"></p>
+          <p id="wa-test-status" aria-live="polite"></p>
+        </div>
       </section>
       <section class="card preview">
         <h2>Prévia</h2>

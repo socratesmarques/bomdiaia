@@ -33,6 +33,8 @@ export function webApp(options: {
   let testingGroq = false;
   let lastGroqTest = 0;
   let backingUp = false;
+  let sendingTest = false;
+  const validationMode = mode === 'validation';
   const app = express();
   app.disable('x-powered-by');
   app.use((_request, response, next) => {
@@ -131,14 +133,75 @@ export function webApp(options: {
   });
   app.get('/api/state', (_request, response) => {
     const { settings, revision } = store.config();
-    response.json({ settings, revision, mode, whatsapp: wa.status, groqConfigured: generator.hasKey() });
+    response.json({
+      settings: validationMode ? { ...settings, active: false } : settings, revision, mode,
+      whatsapp: wa.status, groqConfigured: generator.hasKey(),
+      test: validationMode ? store.latestWhatsAppTest() : undefined,
+    });
   });
-  app.get('/api/link', (_request, response) => response.json({ whatsapp: wa.status }));
+  app.get('/api/link', (_request, response) => response.json({
+    whatsapp: wa.status, test: validationMode ? store.latestWhatsAppTest() : undefined,
+  }));
   app.get('/api/qr', async (_request, response) => response.json({ image: await wa.qrImage() }));
   app.post('/api/connect', (_request, response) => {
     if (mode === 'simulation') throw new InputError('O WhatsApp fica desativado durante a simulação.');
     wa.connect();
     response.json({ whatsapp: wa.status });
+  });
+  app.post('/api/whatsapp/reconnect', (_request, response) => {
+    if (!validationMode) return response.sendStatus(404);
+    if (sendingTest || !wa.reconnect?.())
+      return response.status(409).json({ error: 'Conecte o WhatsApp e aguarde a sessão ser salva antes de testá-la.' });
+    response.json({ whatsapp: wa.status });
+  });
+  app.post('/api/whatsapp/disconnect', async (request, response) => {
+    if (!validationMode) return response.sendStatus(404);
+    if (request.body?.confirmed !== true) throw new InputError('Confirme a desconexão do WhatsApp.');
+    if (sendingTest) return response.status(409).json({ error: 'Aguarde a tentativa de envio em andamento.' });
+    try {
+      if (!await wa.disconnect?.()) return response.status(409).json({ error: 'O WhatsApp precisa estar conectado.' });
+    } catch {
+      return response.status(502).json({ error: 'A desconexão falhou. Confira o vínculo em Aparelhos conectados no celular.' });
+    }
+    response.json({ whatsapp: wa.status });
+  });
+  app.post('/api/whatsapp/test', async (request, response) => {
+    if (!validationMode) return response.sendStatus(404);
+    const current = store.config();
+    const { confirmed, revision, requestId } = request.body ?? {};
+    if (confirmed !== true || typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId))
+      throw new InputError('Confirme o envio individual antes de continuar.');
+    if (revision !== current.revision || !current.settings.phone || !current.settings.consent)
+      return response.status(409).json({ error: 'Salve um destinatário que tenha autorizado o envio de teste.' });
+    const id = '3EB0' + createHash('sha256').update(requestId).digest('hex').slice(0, 18).toUpperCase();
+    const previous = store.latestWhatsAppTest(id);
+    if (previous) return response.status(202).json({ test: previous });
+    if (wa.status !== 'online' || sendingTest)
+      return response.status(409).json({ error: 'O WhatsApp precisa estar conectado e sem outro teste em andamento.' });
+    sendingTest = true;
+    try {
+      let send: Awaited<ReturnType<WhatsApp['prepare']>>;
+      try {
+        send = await wa.prepare(current.settings.phone);
+      } catch {
+        eventLog(store, 'warn', 'wa_test_contact_failed');
+        return response.status(422).json({ error: 'Não foi possível confirmar esse número no WhatsApp.' });
+      }
+      if (store.config().revision !== revision || wa.status !== 'online')
+        return response.status(409).json({ error: 'A configuração ou a conexão mudou. Confirme novamente o destinatário.' });
+      if (!store.reserveWhatsAppTest(id)) return response.status(202).json({ test: store.latestWhatsAppTest(id) });
+      try {
+        await send('Olá! Esta é a mensagem de teste do BomDiaIA, conforme combinamos.', id);
+        store.finishWhatsAppTest(id, 'submitted');
+        eventLog(store, 'info', 'wa_test_submitted');
+      } catch {
+        store.finishWhatsAppTest(id, 'uncertain');
+        eventLog(store, 'error', 'wa_test_uncertain');
+      }
+      response.status(202).json({ test: store.latestWhatsAppTest(id) });
+    } finally {
+      sendingTest = false;
+    }
   });
   app.put('/api/settings', (request, response) => {
     const input = request.body;
@@ -146,6 +209,8 @@ export function webApp(options: {
     const current = store.config();
     if (input.revision !== current.revision)
       return response.status(409).json({ error: 'A configuração mudou. Recarregue o painel e tente novamente.' });
+    if (validationMode && input.active === true)
+      return response.status(409).json({ error: 'O agendamento está bloqueado no modo de validação.' });
     const settings = parseSettings(input);
     const key = input.groqKey;
     if (key !== undefined && (typeof key !== 'string' || !/^gsk_[A-Za-z0-9_-]{15,250}$/.test(key)))
@@ -170,7 +235,8 @@ export function webApp(options: {
   });
   app.get('/api/diagnostics', (_request, response) => response.json({
     status: store.healthy() ? 'ok' : 'unavailable', mode, whatsapp: wa.status, groqConfigured: generator.hasKey(),
-    lastScheduleCheck: options.schedulerCheck?.() ?? null, uptimeSeconds: Math.floor(process.uptime()),
+    lastScheduleCheck: options.schedulerCheck?.() ?? null, schedulingBlocked: validationMode,
+    uptimeSeconds: Math.floor(process.uptime()),
     memoryMiB: Math.round(process.memoryUsage.rss() / 1024 / 1024),
     databaseKiB: Math.round(store.databaseBytes() / 1024),
     cpuSeconds: Math.round(Object.values(process.cpuUsage()).reduce((sum, value) => sum + value, 0) / 1e5) / 10,

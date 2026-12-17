@@ -3,7 +3,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import pino from 'pino';
 import { defaultModel, defaults, type Settings } from './settings.js';
 
-export type Mode = 'real' | 'simulation';
+export type Mode = 'real' | 'simulation' | 'validation';
 export type DeliveryStatus = 'attempting' | 'submitted' | 'sent' | 'delivered' | 'read' | 'simulated' | 'uncertain' | 'failed';
 export type Receipt = 'sent' | 'delivered' | 'read' | 'failed';
 export interface Message {
@@ -39,6 +39,9 @@ export class Store {
         day TEXT NOT NULL, mode TEXT NOT NULL, revision INTEGER NOT NULL,
         next_at INTEGER NOT NULL, missed INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(day, mode)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS whatsapp_tests (
+        id TEXT PRIMARY KEY, status TEXT NOT NULL, timestamp TEXT NOT NULL, updated_at TEXT
       ) STRICT;
     `);
     if (this.db.prepare('PRAGMA user_version').get()?.user_version === 0) {
@@ -160,9 +163,31 @@ export class Store {
       read: ['attempting', 'submitted', 'uncertain', 'failed', 'sent', 'delivered'],
     };
     const states = predecessors[status];
-    return Boolean(this.db.prepare(`UPDATE deliveries SET status = ?, updated_at = ?
-      WHERE mode = 'real' AND message_id = ? AND status IN (${states.map(() => '?').join(',')})`)
-      .run(status, new Date().toISOString(), id, ...states).changes);
+    const placeholders = states.map(() => '?').join(',');
+    const updatedAt = new Date().toISOString();
+    const delivery = this.db.prepare(`UPDATE deliveries SET status = ?, updated_at = ?
+      WHERE mode = 'real' AND message_id = ? AND status IN (${placeholders})`)
+      .run(status, updatedAt, id, ...states);
+    if (delivery.changes) return true;
+    return Boolean(this.db.prepare(`UPDATE whatsapp_tests SET status = ?, updated_at = ?
+      WHERE id = ? AND status IN (${placeholders})`)
+      .run(status, updatedAt, id, ...states).changes);
+  }
+
+  reserveWhatsAppTest(id: string) {
+    return Boolean(this.db.prepare("INSERT OR IGNORE INTO whatsapp_tests(id, status, timestamp) VALUES (?, 'attempting', ?)")
+      .run(id, new Date().toISOString()).changes);
+  }
+
+  finishWhatsAppTest(id: string, status: 'submitted' | 'uncertain') {
+    this.db.prepare("UPDATE whatsapp_tests SET status = ?, updated_at = ? WHERE id = ? AND status = 'attempting'")
+      .run(status, new Date().toISOString(), id);
+  }
+
+  latestWhatsAppTest(id: string | null = null) {
+    return this.db.prepare(`SELECT CASE status WHEN 'attempting' THEN 'uncertain' ELSE status END AS status,
+      timestamp, updated_at FROM whatsapp_tests WHERE (? IS NULL OR id = ?)
+      ORDER BY timestamp DESC, rowid DESC LIMIT 1`).get(id, id);
   }
 
   messageContext(mode: Mode) {

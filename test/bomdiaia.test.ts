@@ -136,6 +136,50 @@ test('reinício após o QR usa as credenciais persistidas em um novo socket', as
   }
 });
 
+test('o teste de recuperação reabre a sessão e desconectar remove as credenciais', async t => {
+  const store = memory(t);
+  const sockets = [new EventEmitter(), new EventEmitter()];
+  const openedAgain = new EventEmitter();
+  let socketsOpened = 0;
+  let logouts = 0;
+  const link = new WhatsAppLink(store, false, options => {
+    const ev = sockets[socketsOpened++];
+    if (socketsOpened === 1) options.auth!.creds.registered = true;
+    else {
+      assert.equal(options.auth!.creds.registered, true);
+      queueMicrotask(() => openedAgain.emit('ready'));
+    }
+    return {
+      ev, end() {},
+      async logout() {
+        logouts++;
+        ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } });
+      },
+    } as unknown as WASocket;
+  });
+  t.after(() => link.stop());
+  link.connect();
+  sockets[0].emit('creds.update', {});
+  sockets[0].emit('connection.update', { connection: 'open' });
+  const ready = once(openedAgain, 'ready', { signal: AbortSignal.timeout(2_000) });
+  const keepAlive = setTimeout(() => {}, 2100);
+  try {
+    assert.equal(link.reconnect(), true);
+    await ready;
+    sockets[1].emit('connection.update', { connection: 'open' });
+    assert.equal(link.status, 'online');
+    assert.ok(store.events().some(event => event.code === 'wa_session_recovered'));
+    assert.equal(await link.disconnect(), true);
+    assert.equal(logouts, 1);
+    assert.equal(link.status, 'idle');
+    assert.equal(store.read('wa/credentials'), undefined);
+    link.restore();
+    assert.equal(socketsOpened, 2);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
 test('o agendador reserva uma vez, inclusive com chamadas concorrentes', async t => {
   const store = memory(t);
   let sends = 0;
@@ -204,6 +248,21 @@ test('a simulação pode usar a Groq com a chave do ambiente e mantém o transpo
   assert.equal((requests[1].body as { model: string }).model, 'openai/gpt-oss-120b');
   assert.equal((requests[2].body as { model: string }).model, settings.model);
   assert.ok(requests.every(request => !JSON.stringify(request.body ?? {}).includes(settings.phone)));
+});
+
+test('o modo de validação não aciona o agendador mesmo com consentimento e horário elegível', async t => {
+  const store = memory(t);
+  let transportCalls = 0;
+  const scheduler = new Scheduler(store, {
+    status: 'online',
+    prepare: async () => { transportCalls++; return async () => { transportCalls++; }; },
+  }, async () => { transportCalls++; return message; }, 'validation', () => at);
+  scheduler.start();
+  await scheduler.tick();
+  await scheduler.stop();
+  assert.equal(transportCalls, 0);
+  assert.equal(scheduler.lastCheck, undefined);
+  assert.deepEqual(store.history(), []);
 });
 
 test('a prévia explicitamente Groq retorna o erro sem substituir por um exemplo local', async t => {
@@ -458,4 +517,51 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   assert.equal(generated.source, 'groq');
   assert.equal((await request('/api/logout', { method: 'POST', headers, body: '{}' })).status, 200);
   assert.equal((await request('/api/qr', { headers })).status, 401);
+});
+
+test('o teste de WhatsApp exige sessão, consentimento, confirmação e revisão corrente', async t => {
+  const store = memory(t);
+  store.initializeMode('validation');
+  const wa = {
+    status: 'online' as const, connect() {}, stop() {}, qrImage: async () => undefined,
+    prepare: async (phone: string) => async (body: string, id: string) => {
+      assert.equal(phone, settings.phone);
+      assert.match(body, /mensagem de teste/);
+      assert.equal(store.receipt(id, 'delivered'), true);
+      sends++;
+    },
+  };
+  let sends = 0;
+  const app = webApp({ store, wa, generator: new Generator(store), mode: 'validation',
+    password: 'fake-password-for-test', secureCookie: false });
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const root = 'http://127.0.0.1:' + address.port + '/api/';
+  const headers = { 'X-BomDiaIA': '1', 'Content-Type': 'application/json' };
+  const data = { confirmed: true, revision: 2, requestId: '11111111-1111-4111-8111-111111111111' };
+  const post = (path: string, body: object, cookie?: string) => fetch(root + path, {
+    method: 'POST', headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body),
+  });
+  assert.equal((await post('whatsapp/test', data)).status, 401);
+  const login = await post('login', { password: 'fake-password-for-test' });
+  const cookie = login.headers.get('set-cookie')?.split(';')[0];
+  assert.equal((await post('whatsapp/test', data, cookie)).status, 409);
+  const save = (active: boolean) => fetch(root + 'settings', {
+    method: 'PUT', headers: { ...headers, Cookie: cookie ?? '' }, body: JSON.stringify({ ...settings, active, revision: 2 }),
+  });
+  assert.equal((await save(true)).status, 409);
+  assert.equal((await save(false)).status, 200);
+  assert.equal((await post('whatsapp/test', data, cookie)).status, 409);
+  const authorized = { ...data, revision: 3 };
+  assert.equal((await post('whatsapp/test', { ...authorized, confirmed: false }, cookie)).status, 400);
+  const response = await post('whatsapp/test', authorized, cookie);
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).test.status, 'delivered');
+  const replay = await post('whatsapp/test', authorized, cookie);
+  assert.equal(replay.status, 202);
+  assert.equal(sends, 1);
+  assert.equal(store.config().settings.active, false);
 });

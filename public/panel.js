@@ -1,0 +1,213 @@
+import { api } from './api.js';
+
+const byId = id => document.getElementById(id);
+const form = byId('settings');
+const controls = form.elements;
+const submit = form.querySelector('button');
+const toggle = byId('toggle');
+const connect = byId('connect');
+let state;
+let saving = false;
+
+const links = {
+  idle: ['Desconectado', 'Abra o WhatsApp no celular e tenha o aparelho à mão para conectar.'],
+  connecting: ['Conectando', 'Aguarde enquanto a conexão é aberta.'],
+  qr: ['Aguardando leitura', 'No celular, abra Aparelhos conectados e escolha Conectar um aparelho.'],
+  online: ['Conectado', 'Contas conectadas retomam a sessão após reiniciar o aplicativo.'],
+  retrying: ['Reconectando', 'Houve uma interrupção. O BomDiaIA está tentando voltar.'],
+  blocked: ['Conexão interrompida', 'Consulte os registros antes de tentar conectar novamente.'],
+  storage_error: ['Erro ao salvar sessão', 'Verifique o volume de dados antes de reconectar.'],
+  simulation: ['Simulação', 'A simulação usa exemplos locais e mantém o WhatsApp desconectado.'],
+};
+const deliveryLabels = { sent: 'Envio registrado', simulated: 'Simulada', uncertain: 'Resultado incerto' };
+const logLabels = {
+  wa_online: 'WhatsApp conectado',
+  wa_logged_out: 'Sessão revogada. Conecte novamente com o QR Code.',
+  wa_blocked: 'WhatsApp recusou a sessão',
+  wa_reconnecting: 'WhatsApp reconectando',
+  wa_connect_failed: 'Falha ao abrir a conexão',
+  wa_storage_failed: 'Falha ao gravar a sessão',
+  wa_waiting_for_connection: 'Aguardando uma conexão para enviar',
+  wa_contact_failed: 'Falha ao localizar o contato no WhatsApp',
+  groq_missing: 'Chave Groq ausente',
+  groq_http: 'Groq retornou erro HTTP',
+  groq_unavailable: 'Groq indisponível ou resposta demorou demais',
+  groq_no_unique_message: 'Groq não gerou uma pergunta nova no formato esperado',
+  simulation_exhausted: 'Todas as perguntas locais foram usadas',
+  generation_failed: 'Falha durante a geração da mensagem',
+  delivery_sent: 'Envio aceito pelo cliente WhatsApp',
+  delivery_uncertain: 'Envio incerto. A tentativa de hoje não será repetida.',
+  delivery_simulated: 'Envio simulado gravado',
+  scheduler_failed: 'Falha ao executar o agendamento',
+  settings_saved: 'Configuração atualizada',
+  admin_login_limited: 'Muitas tentativas de acesso ao painel',
+  web_request_failed: 'Falha ao processar uma solicitação do painel',
+};
+
+function feedback(text, error = false) {
+  const node = byId('feedback');
+  node.textContent = text;
+  node.classList.toggle('error', error);
+}
+
+function fillForm() {
+  for (const name of ['phone', 'time', 'style', 'model']) controls[name].value = state.settings[name];
+  controls.consent.checked = state.settings.consent;
+  for (const day of controls.days) day.checked = state.settings.days.includes(Number(day.value));
+  controls.groqKey.value = '';
+  controls.removeGroqKey.checked = false;
+}
+
+function showSettings() {
+  byId('mode').textContent = state.mode === 'simulation' ? 'Modo de simulação' : 'Envio pelo WhatsApp';
+  byId('schedule').textContent = state.settings.time;
+  byId('activity').textContent = state.settings.active ? 'Envios ativos' : 'Envios pausados';
+  byId('activity').classList.toggle('active', state.settings.active);
+  byId('groq-state').textContent = state.groqConfigured ? 'Chave configurada' : 'Chave pendente';
+  toggle.textContent = state.settings.active ? 'Pausar envios' : 'Ativar envios';
+  toggle.disabled = saving;
+  submit.disabled = saving;
+  byId('preview').disabled = false;
+}
+
+async function showLink(status) {
+  const view = links[status] ?? links.idle;
+  byId('connection').textContent = view[0];
+  byId('link-help').textContent = view[1];
+  connect.disabled = ['simulation', 'online', 'connecting', 'retrying', 'qr'].includes(status);
+  const qr = byId('qr');
+  const { image } = status === 'qr' ? await api('qr') : {};
+  if (image) {
+    if (qr.getAttribute('src') !== image) qr.src = image;
+  } else {
+    qr.removeAttribute('src');
+  }
+  qr.hidden = !image;
+}
+
+const date = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Fortaleza', dateStyle: 'short', timeStyle: 'short' });
+
+function showItems(id, rows, empty, render) {
+  const target = byId(id);
+  if (!rows.length) {
+    if (target.textContent !== empty) target.textContent = empty;
+    return;
+  }
+  const data = JSON.stringify(rows);
+  if (target.dataset.rows === data) return;
+  target.dataset.rows = data;
+  const list = document.createElement('ul');
+  for (const row of rows) {
+    const item = document.createElement('li');
+    const time = document.createElement('time');
+    time.dateTime = row.timestamp;
+    time.textContent = date.format(new Date(row.timestamp));
+    const content = document.createElement('div');
+    const [label, detail] = render(row);
+    const strong = document.createElement('strong');
+    strong.textContent = label;
+    content.append(strong);
+    if (detail) {
+      const text = document.createElement('p');
+      text.textContent = detail;
+      content.append(text);
+    }
+    item.append(time, content);
+    list.append(item);
+  }
+  target.replaceChildren(list);
+}
+
+async function refreshLists() {
+  const [history, logs] = await Promise.all([api('history'), api('logs')]);
+  showItems('history-items', history, 'Nenhuma tentativa registrada.', item =>
+    [deliveryLabels[item.status] ?? item.status, item.greeting + ' ' + item.question]);
+  showItems('log-items', logs, 'Nenhum evento registrado.', item =>
+    [logLabels[item.code] ?? item.code, item.detail ? 'Código ' + item.detail : '']);
+}
+
+async function save(settings, fill) {
+  if (!state || saving) return;
+  saving = true;
+  submit.disabled = true;
+  toggle.disabled = true;
+  try {
+    const updated = await api('settings', 'PUT', { ...settings, revision: state.revision });
+    state = { ...state, ...updated };
+    if (fill) fillForm();
+    feedback('Configuração salva.');
+    await refreshLists();
+  } catch (error) {
+    feedback(error.message, true);
+  } finally {
+    saving = false;
+    showSettings();
+  }
+}
+
+controls.phone.addEventListener('input', () => { controls.consent.checked = false; });
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const fields = new FormData(form);
+  const key = fields.get('groqKey').trim();
+  save({
+    phone: fields.get('phone').trim(), time: fields.get('time'), days: fields.getAll('days').map(Number),
+    style: fields.get('style'), model: fields.get('model').trim(), consent: fields.has('consent'),
+    active: state.settings.active, ...(key ? { groqKey: key } : {}), removeGroqKey: fields.has('removeGroqKey'),
+  }, true);
+});
+toggle.addEventListener('click', () => {
+  if (!state.settings.active && !state.settings.consent)
+    return feedback('Salve um contato autorizado antes de ativar os envios.', true);
+  void save({ ...state.settings, active: !state.settings.active }, false);
+});
+connect.addEventListener('click', async () => {
+  connect.disabled = true;
+  try {
+    const { whatsapp } = await api('connect', 'POST');
+    await showLink(whatsapp);
+  } catch (error) {
+    connect.disabled = false;
+    feedback(error.message, true);
+  }
+});
+byId('preview').addEventListener('click', async () => {
+  const button = byId('preview');
+  const example = byId('example');
+  button.disabled = true;
+  try {
+    const message = await api('preview', 'POST');
+    example.textContent = message.greeting + '\n\n' + message.question;
+    example.hidden = false;
+  } catch (error) {
+    feedback(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+byId('logout').addEventListener('click', async () => {
+  try {
+    await api('logout', 'POST');
+    location.assign('/login');
+  } catch (error) {
+    feedback(error.message, true);
+  }
+});
+
+async function refresh(initial = false, count = 0) {
+  try {
+    const current = await api('state');
+    if (!state) {
+      state = current;
+      fillForm();
+      showSettings();
+    }
+    await showLink(current.whatsapp);
+    if (initial || count % 5 === 0) await refreshLists();
+  } catch (error) {
+    feedback(error.message, true);
+  } finally {
+    setTimeout(() => void refresh(false, count + 1), 3000);
+  }
+}
+void refresh(true);

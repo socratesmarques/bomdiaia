@@ -75,7 +75,13 @@
         <details>
           <summary>Configurar Groq <small id="groq-state"></small></summary>
           <label for="model">Modelo</label>
-          <input id="model" name="model" maxlength="100" required>
+          <select id="model" name="model" required>
+            <option value="openai/gpt-oss-20b">OpenAI GPT-OSS 20B</option>
+            <option value="openai/gpt-oss-120b">OpenAI GPT-OSS 120B</option>
+            <option value="qwen/qwen3.6-27b">Qwen 3.6 27B</option>
+          </select>
+          <button id="test-groq" type="button" class="secondary" disabled>Testar conexão com a Groq</button>
+          <p id="groq-result" role="status"></p>
           <label for="key">Nova chave de API</label>
           <input type="password" id="key" name="groqKey" autocomplete="new-password" maxlength="254" placeholder="gsk_…">
           <label class="check"><input type="checkbox" name="removeGroqKey"> Remover a chave salva pelo painel.</label>
@@ -92,8 +98,10 @@
       </section>
       <section class="card preview">
         <h2>Prévia</h2>
-        <p>Gere um exemplo com a configuração salva.</p>
-        <button id="preview" disabled>Gerar prévia</button>
+        <p>A prévia usa o modelo selecionado e o estilo salvo. Ela não aciona o WhatsApp.</p>
+        <button id="preview" disabled>Gerar prévia com a Groq</button>
+        <button id="preview-local" type="button" class="secondary" disabled>Gerar exemplo local</button>
+        <p id="preview-result" role="status"></p>
         <blockquote id="example" hidden aria-live="polite"></blockquote>
       </section>
     </div>

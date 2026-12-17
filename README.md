@@ -7,7 +7,7 @@ Painel e bot para enviar uma saudação de bom dia e uma pergunta a um único co
 1. Instale Node.js 22.16+ e execute `npm ci`.
 2. Copie `.env.example` para `.env`. Defina uma senha exclusiva de pelo menos 16 caracteres em `ADMIN_PASSWORD`. Gere a chave do cofre com `node -p "require('node:crypto').randomBytes(32).toString('base64')"` e grave-a em `DATA_KEY`. Guarde uma cópia separada dessa chave.
 3. Execute `npm run build` e `npm start`. Abra **http://127.0.0.1:3000**.
-4. Salve a configuração e gere uma prévia. O modo padrão usa exemplos locais, mantém o WhatsApp desconectado e registra os envios simulados separadamente. Use um número fictício em simulação e confirme a autorização real antes de mudar de modo.
+4. Salve a configuração e gere uma prévia. A simulação mantém o WhatsApp desconectado e registra as tentativas simuladas separadamente. A Groq pode gerar a mensagem quando há uma chave configurada. A opção **Gerar exemplo local** funciona sem a API. Use um número fictício em simulação e confirme a autorização real antes de mudar de modo.
 5. Execute `npm test` para validar os fluxos com relógio, WhatsApp e Groq simulados.
 
 ### Docker Compose
@@ -20,7 +20,7 @@ O Compose publica a porta somente no loopback do host. Para acesso remoto, use u
 
 1. Pause o bot antes de trocar de modo e defina `SIMULATION=false` em `.env`. Reinicie a aplicação. Para Docker Compose, execute novamente `docker compose up -d` para aplicar o ambiente.
 2. Obtenha autorização do contato para mensagens recorrentes. Registre no painel o número internacional completo, com o nono dígito se for o caso, e confirme o consentimento. A troca de modo pausa os envios e limpa a confirmação de consentimento. Se a pessoa revogar a autorização, desmarque a autorização ou pause os envios imediatamente.
-3. Configure `GROQ_API_KEY` no ambiente ou salve a chave pelo painel. Uma chave salva no painel tem preferência sobre a variável de ambiente. Removê-la no painel volta a usar a variável, se existir. O modelo padrão é `llama-3.3-70b-versatile`. O modelo escolhido precisa aceitar o modo JSON da API. Escolha os assuntos, o tom e as instruções adicionais para a IA.
+3. Configure `GROQ_API_KEY` no ambiente. Uma chave salva pelo painel é usada quando a variável de ambiente estiver ausente. O modelo padrão é `openai/gpt-oss-20b`. Escolha os assuntos, o tom e as instruções adicionais para a IA.
 4. Em **WhatsApp**, clique em **Conectar WhatsApp**. No celular, abra **Aparelhos conectados** e escaneie o QR. O acesso ao QR requer a mesma autenticação do painel. Se o WhatsApp revogar a sessão, conecte novamente pelo painel. Em caso de conflito de sessão, feche a outra instância antes de reconectar.
 5. Gere uma prévia, configure um horário próximo dentro da janela e ative o bot. Confira o envio com o destinatário e reinicie a aplicação para testar a retomada da sessão.
 
@@ -36,7 +36,9 @@ O histórico distingue submissão local, aceitação pelo WhatsApp, entrega, lei
 
 A Groq recebe o tom, as instruções de estilo, um assunto selecionado e as 20 perguntas recentes. Uma segunda consulta verifica se uma nova pergunta repete a intenção de uma anterior, mesmo com palavras diferentes. Um filtro local aplica sinônimos e compara conceitos com as 60 perguntas mais recentes. A forma normalizada é verificada contra todo o histórico. Esses filtros reduzem repetições sem prometer detectar todas as paráfrases. Mantenha o campo de estilo livre de dados pessoais. O número do contato, a sessão e as mensagens recebidas ficam fora da requisição.
 
-Se a Groq falhar, limitar requisições ou não produzir uma pergunta adequada, o bot usa uma mensagem de reserva com o tom e os assuntos selecionados. O histórico indica a origem da mensagem. O catálogo local é finito e o bot mantém a prevenção de repetições quando ele se esgota. A simulação usa apenas esse catálogo. As instruções de estilo em texto livre são aplicadas pela Groq.
+Em **Configurar Groq**, clique em **Testar conexão com a Groq** para autenticar a chave e consultar os modelos sugeridos disponíveis. Selecione o modelo e clique em **Gerar prévia com a Groq**. A prévia usa o modelo selecionado e o estilo salvo, sem criar envio nem histórico. Para usar o mesmo modelo na agenda, salve a configuração. Caso a Groq retorne erro, a prévia com IA informa a falha. **Gerar exemplo local** é uma ação separada.
+
+Se a Groq falhar, limitar requisições ou não produzir uma pergunta adequada em uma execução agendada, o bot usa uma mensagem local com o tom e os assuntos selecionados. O histórico indica a origem da mensagem. O catálogo local é finito e o bot mantém a prevenção de repetições quando ele se esgota. As instruções de estilo em texto livre são aplicadas pela Groq.
 
 ### Diagnóstico, alertas e backup
 
@@ -55,6 +57,8 @@ Se a Groq falhar, limitar requisições ou não produzir uma pergunta adequada, 
 ## Render gratuito
 
 O serviço independente **bomdiaia** roda em **simulação** no workspace **My Workspace**, com Docker, a branch `dev/bomdiaia`, cookies HTTPS e health check em `/healthz`. O serviço está disponível em [bomdiaia.onrender.com](https://bomdiaia.onrender.com). A senha foi gerada na criação e está em `ADMIN_PASSWORD` na [página de ambiente do serviço](https://dashboard.render.com/web/srv-dci6ljqvcj2c73ehqiag/env). Consulte ou substitua o valor diretamente lá.
+
+Em simulação, `GROQ_VERIFY_STARTUP=true` opcionalmente verifica a conexão e gera uma prévia na inicialização. O log de sucesso identifica o modelo e a origem da prévia. Mantenha essa variável em `false` no uso habitual para evitar chamadas em cada reinício.
 
 **A arquitetura segue sem atender aos requisitos de produção no plano gratuito do Render.**
 

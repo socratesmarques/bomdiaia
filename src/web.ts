@@ -2,7 +2,7 @@ import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler } from 'express';
-import { InputError, parseSettings } from './settings.js';
+import { groqModelId, InputError, parseSettings } from './settings.js';
 import { GenerationError, type Generator } from './groq.js';
 import { eventLog, type Mode, type Store } from './store.js';
 import type { WhatsApp } from './whatsapp.js';
@@ -12,7 +12,7 @@ const lifespan = 8 * 60 * 60_000;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export function webApp(options: {
-  store: Store; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey'>;
+  store: Store; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey' | 'testConnection'>;
   mode: Mode; password: string; secureCookie: boolean;
   downloadBackup?: () => Promise<Buffer>;
   schedulerCheck?: () => string | undefined;
@@ -30,6 +30,8 @@ export function webApp(options: {
   let checking = false;
   let previewing = false;
   let lastPreview = 0;
+  let testingGroq = false;
+  let lastGroqTest = 0;
   let backingUp = false;
   const app = express();
   app.disable('x-powered-by');
@@ -188,20 +190,45 @@ export function webApp(options: {
       backingUp = false;
     }
   });
-  app.post('/api/preview', async (_request, response) => {
+  function groqError(error: unknown) {
+    if (!(error instanceof GenerationError)) throw error;
+    eventLog(store, 'warn', error.code, error.status);
+    if (error.code === 'groq_missing') return 'Configure a chave Groq no ambiente ou pelo painel.';
+    if (error.status === 401 || error.status === 403) return 'A Groq recusou a autenticação ou o acesso ao modelo.';
+    if (error.status === 429) return 'A Groq atingiu o limite de requisições. Tente novamente mais tarde.';
+    if (error.status === 400 || error.status === 404) return 'O modelo não aceitou a solicitação. Teste a conexão e escolha outro modelo.';
+    return 'A Groq não retornou uma resposta que o painel possa usar. Confira os registros.';
+  }
+
+  app.post('/api/groq/test', async (_request, response) => {
+    if (testingGroq || Date.now() - lastGroqTest < 3_000)
+      return response.status(429).json({ error: 'Aguarde antes de testar a Groq novamente.' });
+    testingGroq = true;
+    lastGroqTest = Date.now();
+    try {
+      response.json({ connected: true, ...await generator.testConnection() });
+    } catch (error) {
+      response.status(502).json({ error: groqError(error) });
+    } finally {
+      testingGroq = false;
+    }
+  });
+
+  app.post('/api/preview', async (request, response) => {
+    const source = request.body?.source;
+    const model = request.body?.model;
+    if (source !== undefined && source !== 'groq' && source !== 'local')
+      throw new InputError('Escolha a origem da prévia.');
+    if (model !== undefined && (typeof model !== 'string' || !groqModelId.test(model)))
+      throw new InputError('Informe um identificador de modelo válido.');
     if (previewing || Date.now() - lastPreview < 3_000)
       return response.status(429).json({ error: 'Aguarde antes de pedir outra prévia.' });
     previewing = true;
     lastPreview = Date.now();
     try {
-      response.json(await generator.generate(mode));
+      response.json(await generator.generate(mode, { source, model }));
     } catch (error) {
-      if (!(error instanceof GenerationError)) throw error;
-      eventLog(store, 'warn', error.code, error.status);
-      const message = error.code === 'groq_missing'
-        ? 'Configure sua chave Groq para gerar a prévia.'
-        : 'O gerador não retornou uma mensagem nova. Confira os registros.';
-      response.status(502).json({ error: message });
+      response.status(502).json({ error: groqError(error) });
     } finally {
       previewing = false;
     }

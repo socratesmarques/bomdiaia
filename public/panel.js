@@ -10,6 +10,8 @@ let state;
 let saving = false;
 let alertThrough = 0;
 let notifiedThrough;
+let previewing = false;
+const modelLabels = new Map([...controls.model.options].map(option => [option.value, option.textContent]));
 
 const links = {
   idle: ['Desconectado', 'Abra o WhatsApp no celular e tenha o aparelho à mão para conectar.'],
@@ -62,7 +64,11 @@ function feedback(text, error = false) {
 }
 
 function fillForm() {
-  for (const name of ['phone', 'time', 'style', 'model', 'tone']) controls[name].value = state.settings[name];
+  for (const name of ['phone', 'time', 'style', 'tone']) controls[name].value = state.settings[name];
+  if (![...controls.model.options].some(option => option.value === state.settings.model)) {
+    controls.model.add(new Option(state.settings.model, state.settings.model));
+  }
+  controls.model.value = state.settings.model;
   controls.consent.checked = state.settings.consent;
   for (const day of controls.days) day.checked = state.settings.days.includes(Number(day.value));
   for (const topic of controls.topics) topic.checked = state.settings.topics.includes(topic.value);
@@ -79,7 +85,9 @@ function showSettings() {
   toggle.textContent = state.settings.active ? 'Pausar envios' : 'Ativar envios';
   toggle.disabled = saving;
   submit.disabled = saving;
-  byId('preview').disabled = false;
+  byId('preview').disabled = previewing;
+  byId('preview-local').disabled = previewing;
+  byId('test-groq').disabled = false;
 }
 
 async function showLink(status) {
@@ -245,20 +253,52 @@ connect.addEventListener('click', async () => {
     feedback(error.message, true);
   }
 });
-byId('preview').addEventListener('click', async () => {
-  const button = byId('preview');
-  const example = byId('example');
+byId('test-groq').addEventListener('click', async () => {
+  const button = byId('test-groq');
+  const result = byId('groq-result');
   button.disabled = true;
+  result.textContent = 'Consultando a Groq…';
   try {
-    const message = await api('preview', 'POST');
-    example.textContent = [sources[message.source], message.greeting + '\n\n' + message.question].filter(Boolean).join('\n\n');
-    example.hidden = false;
+    const { models } = await api('groq/test', 'POST');
+    const selected = controls.model.value;
+    if (models.length) {
+      controls.model.replaceChildren(...models.map(model => new Option(modelLabels.get(model) ?? model, model)));
+      if (models.includes(selected)) controls.model.value = selected;
+    }
+    result.textContent = models.length
+      ? 'Conexão confirmada. Escolha um modelo e gere uma prévia.'
+      : 'Conexão confirmada. A Groq não listou nenhum dos modelos sugeridos para esta chave.';
   } catch (error) {
-    feedback(error.message, true);
+    result.textContent = error.message;
   } finally {
     button.disabled = false;
   }
 });
+
+async function showPreview(source) {
+  if (previewing) return;
+  const example = byId('example');
+  const result = byId('preview-result');
+  previewing = true;
+  byId('preview').disabled = true;
+  byId('preview-local').disabled = true;
+  example.hidden = true;
+  result.textContent = source === 'groq' ? 'Gerando com a Groq…' : 'Preparando exemplo local…';
+  try {
+    const message = await api('preview', 'POST', { source, ...(source === 'groq' ? { model: controls.model.value } : {}) });
+    example.textContent = [sources[message.source], message.greeting + '\n\n' + message.question].filter(Boolean).join('\n\n');
+    example.hidden = false;
+    result.textContent = '';
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    previewing = false;
+    byId('preview').disabled = false;
+    byId('preview-local').disabled = false;
+  }
+}
+byId('preview').addEventListener('click', () => void showPreview('groq'));
+byId('preview-local').addEventListener('click', () => void showPreview('local'));
 byId('logout').addEventListener('click', async () => {
   try {
     await api('logout', 'POST');

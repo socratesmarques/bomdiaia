@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Generator } from './groq.js';
+import { GenerationError, Generator } from './groq.js';
 import { Scheduler } from './scheduler.js';
 import { logger, Store } from './store.js';
 import { webApp } from './web.js';
@@ -25,6 +25,7 @@ async function main() {
   const simulation = flag('SIMULATION', true);
   const secureCookie = flag('SECURE_COOKIE', false);
   const mode = simulation ? 'simulation' : 'real';
+  const verifyGroq = simulation && flag('GROQ_VERIFY_STARTUP', false);
   const dir = resolve(process.env.DATA_DIR ?? './data');
   process.umask(0o077);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -50,6 +51,17 @@ async function main() {
     logger.info({ event: 'app_ready', mode, port });
     realLink?.restore();
     scheduler.start();
+    if (verifyGroq) {
+      const model = store.config().settings.model;
+      void generator.testConnection().then(async ({ models }) => {
+        const preview = await generator.generate('simulation', { source: 'groq', model });
+        logger.info({ event: 'groq_startup_verified', model, models: models.length, source: preview.source, mode });
+      }).catch(error => {
+        logger.warn({ event: 'groq_startup_verification_failed', model,
+          code: error instanceof GenerationError ? error.code : 'unknown',
+          status: error instanceof GenerationError ? error.status : undefined });
+      });
+    }
   });
   server.on('error', () => {
     logger.fatal({ event: 'http_listen_failed', port });

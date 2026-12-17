@@ -1,5 +1,6 @@
 export const timezone = 'America/Fortaleza';
-export const defaultModel = 'llama-3.3-70b-versatile';
+export const defaultModel = 'openai/gpt-oss-20b';
+export const groqModelId = /^[\w./-]{1,100}$/;
 export const topics = ['cotidiano', 'memorias', 'natureza', 'cultura', 'criatividade', 'bem-estar'] as const;
 export const tones = ['acolhedor', 'breve', 'brincalhao'] as const;
 
@@ -33,7 +34,7 @@ export function parseSettings(input: Record<string, unknown>): Settings {
     throw new InputError('Selecione pelo menos um dia da semana.');
   if (typeof input.style !== 'string' || !input.style.trim() || input.style.length > 240)
     throw new InputError('Informe um estilo com até 240 caracteres.');
-  if (typeof input.model !== 'string' || !/^[\w./-]{1,100}$/.test(input.model))
+  if (typeof input.model !== 'string' || !groqModelId.test(input.model))
     throw new InputError('Informe o identificador do modelo Groq.');
   if (typeof input.consent !== 'boolean' || typeof input.active !== 'boolean')
     throw new InputError('Confirme o estado dos envios e da autorização.');

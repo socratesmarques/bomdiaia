@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { backup, DatabaseSync } from 'node:sqlite';
 import pino from 'pino';
-import { defaults, type Settings } from './settings.js';
+import { defaultModel, defaults, type Settings } from './settings.js';
 
 export type Mode = 'real' | 'simulation';
 export type DeliveryStatus = 'attempting' | 'submitted' | 'sent' | 'delivered' | 'read' | 'simulated' | 'uncertain' | 'failed';
@@ -115,7 +115,9 @@ export class Store {
     const raw = this.read('config');
     if (!raw) return { settings: defaults, revision: 0 };
     const config = JSON.parse(raw);
-    return { ...config, settings: { ...defaults, ...config.settings } };
+    const settings = { ...defaults, ...config.settings };
+    if (settings.model === 'llama-3.3-70b-versatile') settings.model = defaultModel;
+    return { ...config, settings };
   }
 
   initializeMode(mode: Mode) {

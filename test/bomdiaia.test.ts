@@ -165,11 +165,54 @@ test('pausa ou retirada de consentimento durante a geração cancela o envio', a
 test('simulação registra o envio sem buscar o contato nem chamar a Groq', async t => {
   const store = memory(t);
   const link = { status: 'simulation' as const, prepare: async () => assert.fail('acesso ao WhatsApp') };
-  const generator = new Generator(store, 'fake', async () => assert.fail('acesso à Groq'));
+  let requests = 0;
+  const generator = new Generator(store, undefined, async () => {
+    requests++;
+    throw new Error('acesso inesperado à Groq');
+  });
   const scheduler = new Scheduler(store, link, mode => generator.generate(mode), 'simulation', () => at);
   await scheduler.tick();
   assert.equal(store.history()[0].status, 'simulated');
   assert.notEqual((await generator.generate('simulation')).question, store.history()[0].question);
+  assert.equal(requests, 0);
+});
+
+test('a simulação pode usar a Groq com a chave do ambiente e mantém o transporte desligado', async t => {
+  const store = memory(t);
+  store.write('config', JSON.stringify({ settings, revision: 2, groqKey: 'stored' }));
+  const link = { status: 'simulation' as const, prepare: async () => assert.fail('acesso ao WhatsApp') };
+  const requests: Array<{ url: string; auth: string | null; body: unknown }> = [];
+  const generator = new Generator(store, 'environment', async (url, init) => {
+    requests.push({ url: String(url), auth: new Headers(init?.headers).get('Authorization'),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (String(url).endsWith('/models')) return Response.json({ data: [
+      { id: 'openai/gpt-oss-20b', active: true },
+      { id: 'openai/gpt-oss-120b', active: true },
+      { id: 'whisper-large-v3' },
+    ] });
+    return Response.json({ choices: [{ message: { content: JSON.stringify(message) } }] });
+  });
+  assert.deepEqual(await generator.testConnection(), { models: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] });
+  const preview = await generator.generate('simulation', { source: 'groq', model: 'openai/gpt-oss-120b' });
+  assert.equal(preview.source, 'groq');
+  assert.deepEqual(store.history(), []);
+  const scheduler = new Scheduler(store, link, mode => generator.generate(mode), 'simulation', () => at);
+  await scheduler.tick();
+  assert.equal(store.history()[0].source, 'groq');
+  assert.equal(store.history()[0].status, 'simulated');
+  assert.ok(requests.every(request => request.auth === 'Bearer environment'));
+  assert.equal((requests[1].body as { model: string }).model, 'openai/gpt-oss-120b');
+  assert.equal((requests[2].body as { model: string }).model, settings.model);
+  assert.ok(requests.every(request => !JSON.stringify(request.body ?? {}).includes(settings.phone)));
+});
+
+test('a prévia explicitamente Groq retorna o erro sem substituir por um exemplo local', async t => {
+  const store = memory(t);
+  const generator = new Generator(store, 'environment', async () => new Response('', { status: 401 }));
+  await assert.rejects(generator.generate('simulation', { source: 'groq' }), { code: 'groq_http', status: 401 });
+  const local = await generator.generate('simulation', { source: 'local' });
+  assert.equal(local.source, 'simulation');
+  assert.deepEqual(store.history(), []);
 });
 
 test('mudar de simulação para real exige consentimento e ativação novamente', t => {
@@ -346,7 +389,11 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   const store = memory(t);
   const app = webApp({
     store, wa: { status: 'qr', connect() {}, stop() {}, qrImage: async () => 'synthetic', prepare: async () => assert.fail() },
-    generator: new Generator(store), mode: 'simulation', password: 'fake-password-for-test', secureCookie: true,
+    generator: new Generator(store, undefined, async (url) =>
+      String(url).endsWith('/models')
+        ? Response.json({ data: [{ id: 'openai/gpt-oss-20b' }] })
+        : Response.json({ choices: [{ message: { content: JSON.stringify(message) } }] })),
+    mode: 'simulation', password: 'fake-password-for-test', secureCookie: true,
     downloadBackup: async () => Buffer.from('arquivo-cifrado-simulado'),
   });
   const server = app.listen(0, '127.0.0.1');
@@ -364,6 +411,9 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   assert.equal((await request('/assets/panel.html')).status, 404);
   for (const path of ['qr', 'logs', 'history', 'state', 'alerts', 'diagnostics', 'backup'])
     assert.equal((await request('/api/' + path)).status, 401);
+  assert.equal((await request('/api/groq/test', { method: 'POST', headers: {
+    'Content-Type': 'application/json', 'X-BomDiaIA': '1',
+  }, body: '{}' })).status, 401);
   assert.equal((await post('fake-password-for-test', false)).status, 403);
   assert.equal((await post('bad-password')).status, 401);
   const login = await post('fake-password-for-test');
@@ -397,9 +447,15 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   assert.equal(store.config().groqKey, groqKey);
   const config = await request('/api/state', { headers });
   assert.equal((await config.text()).includes(groqKey), false);
-  const preview = await request('/api/preview', { method: 'POST', headers, body: '{}' });
+  const provider = await request('/api/groq/test', { method: 'POST', headers, body: '{}' });
+  assert.deepEqual(await provider.json(), { connected: true, models: ['openai/gpt-oss-20b'] });
+  const preview = await request('/api/preview', {
+    method: 'POST', headers, body: JSON.stringify({ source: 'groq', model: 'openai/gpt-oss-20b' }),
+  });
   assert.equal(preview.status, 200);
-  assert.match((await preview.json()).question, /\?$/);
+  const generated = await preview.json();
+  assert.match(generated.question, /\?$/);
+  assert.equal(generated.source, 'groq');
   assert.equal((await request('/api/logout', { method: 'POST', headers, body: '{}' })).status, 200);
   assert.equal((await request('/api/qr', { headers })).status, 401);
 });

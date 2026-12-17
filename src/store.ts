@@ -13,7 +13,7 @@ export interface Message {
   concept?: string;
 }
 export interface Delivery extends Message {
-  day: string; mode: Mode; status: DeliveryStatus; timestamp: string; updated_at: string | null;
+  day: string; mode: Mode; status: DeliveryStatus; timestamp: string; updated_at: string | null; model?: string | null;
 }
 
 export class Store {
@@ -54,6 +54,16 @@ export class Store {
         CREATE UNIQUE INDEX deliveries_message_id ON deliveries(message_id) WHERE message_id IS NOT NULL;
         UPDATE deliveries SET status = 'submitted' WHERE status = 'sent';
         PRAGMA user_version = 1;
+        COMMIT;
+      `);
+    }
+    if (this.db.prepare('PRAGMA user_version').get()?.user_version === 1) {
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE whatsapp_tests ADD COLUMN greeting TEXT;
+        ALTER TABLE whatsapp_tests ADD COLUMN question TEXT;
+        ALTER TABLE whatsapp_tests ADD COLUMN model TEXT;
+        PRAGMA user_version = 2;
         COMMIT;
       `);
     }
@@ -174,9 +184,10 @@ export class Store {
       .run(status, updatedAt, id, ...states).changes);
   }
 
-  reserveWhatsAppTest(id: string) {
-    return Boolean(this.db.prepare("INSERT OR IGNORE INTO whatsapp_tests(id, status, timestamp) VALUES (?, 'attempting', ?)")
-      .run(id, new Date().toISOString()).changes);
+  reserveWhatsAppTest(id: string, message: Message, model: string) {
+    return Boolean(this.db.prepare(`INSERT OR IGNORE INTO whatsapp_tests(id, status, timestamp, greeting, question, model)
+      VALUES (?, 'attempting', ?, ?, ?, ?)`)
+      .run(id, new Date().toISOString(), message.greeting, message.question, model).changes);
   }
 
   finishWhatsAppTest(id: string, status: 'submitted' | 'uncertain') {
@@ -191,13 +202,22 @@ export class Store {
   }
 
   messageContext(mode: Mode) {
+    if (mode === 'validation') {
+      return this.db.prepare('SELECT question, NULL AS concept FROM whatsapp_tests WHERE question IS NOT NULL ORDER BY timestamp DESC LIMIT 60')
+        .all() as Array<{ question: string; concept: null }>;
+    }
     return this.db.prepare('SELECT question, concept FROM deliveries WHERE mode = ? ORDER BY day DESC LIMIT 60')
       .all(mode) as Array<{ question: string; concept: string | null }>;
   }
 
   history() {
     return this.db.prepare(`SELECT day, mode, CASE status WHEN 'attempting' THEN 'uncertain' ELSE status END AS status,
-      greeting, question, timestamp, updated_at, source FROM deliveries ORDER BY timestamp DESC LIMIT 60`)
+      greeting, question, timestamp, updated_at, source, NULL AS model FROM deliveries
+      UNION ALL
+      SELECT substr(timestamp, 1, 10), 'validation', CASE status WHEN 'attempting' THEN 'uncertain' ELSE status END,
+      coalesce(greeting, 'Mensagem de teste'), coalesce(question, ''), timestamp, updated_at,
+      CASE WHEN model IS NOT NULL THEN 'groq' END, model FROM whatsapp_tests
+      ORDER BY timestamp DESC LIMIT 60`)
       .all() as unknown as Delivery[];
   }
 

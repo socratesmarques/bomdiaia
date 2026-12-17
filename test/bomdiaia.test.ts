@@ -519,20 +519,26 @@ test('painel protege QR, dados e alterações, sem devolver chave Groq', async t
   assert.equal((await request('/api/qr', { headers })).status, 401);
 });
 
-test('o teste de WhatsApp exige sessão, consentimento, confirmação e revisão corrente', async t => {
+test('o teste de WhatsApp envia somente a prévia Groq aprovada e registra o recibo no histórico', async t => {
   const store = memory(t);
   store.initializeMode('validation');
   const wa = {
     status: 'online' as const, connect() {}, stop() {}, qrImage: async () => undefined,
     prepare: async (phone: string) => async (body: string, id: string) => {
       assert.equal(phone, settings.phone);
-      assert.match(body, /mensagem de teste/);
+      assert.equal(body, message.greeting + '\n\n' + message.question);
       assert.equal(store.receipt(id, 'delivered'), true);
       sends++;
     },
   };
   let sends = 0;
-  const app = webApp({ store, wa, generator: new Generator(store), mode: 'validation',
+  const generator = new Generator(store, 'api-test', async (_url, options) => {
+    const request = JSON.parse(String(options?.body));
+    assert.equal(request.model, 'openai/gpt-oss-20b');
+    assert.equal(String(options?.body).includes(settings.phone), false);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(message) } }] });
+  });
+  const app = webApp({ store, wa, generator, mode: 'validation',
     password: 'fake-password-for-test', secureCookie: false });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -555,13 +561,31 @@ test('o teste de WhatsApp exige sessão, consentimento, confirmação e revisão
   assert.equal((await save(true)).status, 409);
   assert.equal((await save(false)).status, 200);
   assert.equal((await post('whatsapp/test', data, cookie)).status, 409);
-  const authorized = { ...data, revision: 3 };
+  assert.equal((await post('whatsapp/test/preview', { revision: 3, phone: '+5585888888888' }, cookie)).status, 409);
+  assert.equal((await post('whatsapp/test', { ...data, revision: 3 }, cookie)).status, 409);
+  const preview = await post('whatsapp/test/preview', { revision: 3, phone: settings.phone }, cookie);
+  assert.equal(preview.status, 200);
+  const draft = await preview.json();
+  assert.equal(draft.message.question, message.question);
+  assert.equal(draft.message.source, 'groq');
+  assert.equal(sends, 0);
+  assert.deepEqual(store.history(), []);
+  const authorized = { confirmed: true, revision: 3, requestId: draft.id };
+  const otherLogin = await post('login', { password: 'fake-password-for-test' });
+  const otherCookie = otherLogin.headers.get('set-cookie')?.split(';')[0];
+  assert.equal((await post('whatsapp/test', authorized, otherCookie)).status, 409);
   assert.equal((await post('whatsapp/test', { ...authorized, confirmed: false }, cookie)).status, 400);
-  const response = await post('whatsapp/test', authorized, cookie);
+  const response = await post('whatsapp/test', { ...authorized, text: 'texto alterado externamente' }, cookie);
   assert.equal(response.status, 202);
   assert.equal((await response.json()).test.status, 'delivered');
   const replay = await post('whatsapp/test', authorized, cookie);
   assert.equal(replay.status, 202);
   assert.equal(sends, 1);
   assert.equal(store.config().settings.active, false);
+  const history = await fetch(root + 'history', { headers: { Cookie: cookie ?? '' } });
+  const [row] = await history.json();
+  assert.equal(row.mode, 'validation');
+  assert.equal(row.model, 'openai/gpt-oss-20b');
+  assert.equal(row.question, message.question);
+  assert.equal(row.status, 'delivered');
 });

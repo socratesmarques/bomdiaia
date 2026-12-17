@@ -12,6 +12,8 @@ let alertThrough = 0;
 let notifiedThrough;
 let previewing = false;
 let whatsappBusy = false;
+let sendDraft;
+let recipientOption;
 const modelLabels = new Map([...controls.model.options].map(option => [option.value, option.textContent]));
 
 const links = {
@@ -43,6 +45,10 @@ const logLabels = {
   wa_test_contact_failed: 'Não foi possível confirmar o destinatário do teste',
   wa_test_submitted: 'Mensagem de teste submetida ao WhatsApp',
   wa_test_uncertain: 'Resultado do envio de teste incerto',
+  wa_test_failed: 'WhatsApp informou falha no teste',
+  wa_test_sent: 'WhatsApp aceitou a mensagem de teste',
+  wa_test_delivered: 'WhatsApp confirmou a entrega do teste',
+  wa_test_read: 'WhatsApp confirmou a leitura do teste',
   wa_connect_failed: 'Falha ao abrir a conexão',
   wa_storage_failed: 'Falha ao gravar a sessão',
   wa_waiting_for_connection: 'Aguardando uma conexão para enviar',
@@ -107,13 +113,28 @@ function showSettings() {
 function showValidation() {
   if (state?.mode !== 'validation') return;
   const online = state.whatsapp === 'online' && !whatsappBusy;
-  const authorized = state.settings.consent && state.settings.phone;
+  const authorized = state.settings.consent ? state.settings.phone : '';
+  const recipient = byId('wa-recipient');
+  if (recipientOption !== authorized) {
+    recipientOption = authorized;
+    recipient.replaceChildren(new Option('Selecione o contato salvo', ''));
+    if (authorized) recipient.add(new Option(authorized, authorized));
+  }
   byId('wa-reconnect').disabled = !online;
   byId('wa-disconnect').disabled = !online;
-  byId('wa-test').disabled = !online || !authorized || saving;
-  byId('wa-recipient').textContent = authorized
-    ? 'Destinatário autorizado: ' + state.settings.phone
-    : 'Salve o número e o consentimento do destinatário na configuração.';
+  recipient.disabled = !authorized || whatsappBusy || saving;
+  byId('wa-recipient-help').hidden = Boolean(authorized);
+  const selected = recipient.value;
+  if (sendDraft && (sendDraft.phone !== selected || sendDraft.revision !== state.revision || sendDraft.expiresAt <= Date.now())) {
+    sendDraft = undefined;
+  }
+  byId('wa-preview').disabled = !online || !selected || saving;
+  byId('wa-test').disabled = !online || !sendDraft || saving;
+  const draft = byId('wa-draft');
+  draft.hidden = !sendDraft;
+  draft.textContent = sendDraft
+    ? sendDraft.model + ' · ' + sendDraft.phone + '\n\n' + sendDraft.message.greeting + '\n\n' + sendDraft.message.question
+    : '';
   const test = state.test;
   byId('wa-test-status').textContent = test
     ? 'Último teste: ' + (deliveryLabels[test.status] ?? test.status) + ' · ' + date.format(new Date(test.updated_at ?? test.timestamp))
@@ -175,7 +196,8 @@ function showItems(id, rows, empty, render) {
 async function refreshLists() {
   const [history, logs, alerts, missed] = await Promise.all([api('history'), api('logs'), api('alerts'), api('missed')]);
   showItems('history-items', history, 'Nenhuma tentativa registrada.', item =>
-    [[deliveryLabels[item.status] ?? item.status, sources[item.source]].filter(Boolean).join(' · '), item.greeting + ' ' + item.question]);
+    [[item.mode === 'validation' ? 'Teste individual' : '', deliveryLabels[item.status] ?? item.status,
+      item.model ?? sources[item.source]].filter(Boolean).join(' · '), item.greeting + ' ' + item.question]);
   showItems('missed-items', missed.map(item => ({ timestamp: item.day + 'T13:01:00Z' })),
     'Nenhuma janela perdida registrada.', () => ['Envio ficou fora da janela', '']);
   showItems('log-items', logs, 'Nenhum evento registrado.', item =>
@@ -298,7 +320,10 @@ async function whatsappAction(action, body, success) {
   result.textContent = '';
   try {
     const data = await api('whatsapp/' + action, 'POST', body);
-    if (data.test) state.test = data.test;
+    if (data.test) {
+      state.test = data.test;
+      sendDraft = undefined;
+    }
     if (data.whatsapp) await showLink(data.whatsapp);
     result.textContent = success;
     await refreshLists();
@@ -316,10 +341,27 @@ byId('wa-disconnect').addEventListener('click', () => {
   if (window.confirm('Desconectar o WhatsApp e remover a sessão local?'))
     void whatsappAction('disconnect', { confirmed: true }, 'Sessão local removida. Confirme a remoção em Aparelhos conectados no celular.');
 });
+byId('wa-recipient').addEventListener('change', showValidation);
+byId('wa-preview').addEventListener('click', async () => {
+  if (whatsappBusy) return;
+  whatsappBusy = true;
+  sendDraft = undefined;
+  const result = byId('wa-result');
+  result.textContent = 'Gerando mensagem com a Groq…';
+  showValidation();
+  try {
+    sendDraft = await api('whatsapp/test/preview', 'POST', { phone: byId('wa-recipient').value, revision: state.revision });
+    result.textContent = 'Revise a mensagem antes de confirmar o envio.';
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    whatsappBusy = false;
+    showValidation();
+  }
+});
 byId('wa-test').addEventListener('click', () => {
-  if (!state.settings.consent || !state.settings.phone) return;
-  if (!window.confirm('Enviar agora uma única mensagem de teste para ' + state.settings.phone + '?')) return;
-  void whatsappAction('test', { confirmed: true, revision: state.revision, requestId: crypto.randomUUID() },
+  if (!sendDraft || !window.confirm('Enviar agora a mensagem da prévia para ' + sendDraft.phone + '?')) return;
+  void whatsappAction('test', { confirmed: true, revision: sendDraft.revision, requestId: sendDraft.id },
     'Tentativa registrada. A confirmação aparece no estado do teste.');
 });
 byId('test-groq').addEventListener('click', async () => {

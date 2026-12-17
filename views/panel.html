@@ -102,7 +102,11 @@
             <button id="wa-disconnect" class="secondary" disabled>Desconectar WhatsApp</button>
           </div>
           <h3>Teste individual</h3>
-          <p id="wa-recipient">Salve o número e o consentimento do destinatário na configuração.</p>
+          <label for="wa-recipient">Destinatário autorizado</label>
+          <select id="wa-recipient" disabled><option value="">Selecione o contato salvo</option></select>
+          <p id="wa-recipient-help">Salve o número e o consentimento do destinatário na configuração.</p>
+          <button id="wa-preview" class="secondary" disabled>Preparar mensagem com a Groq</button>
+          <blockquote id="wa-draft" hidden></blockquote>
           <button id="wa-test" class="secondary" disabled>Confirmar envio de teste</button>
           <p id="wa-result" role="status"></p>
           <p id="wa-test-status" aria-live="polite"></p>

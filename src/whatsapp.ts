@@ -118,8 +118,11 @@ export class WhatsAppLink implements WhatsApp {
           : update.status === WAMessageStatus.SERVER_ACK ? 'sent'
           : update.status === WAMessageStatus.ERROR ? 'failed' : undefined;
         try {
-          if (status && this.store.receipt(key.id, status) && status === 'failed')
-            eventLog(this.store, 'error', 'delivery_failed');
+          if (status && this.store.receipt(key.id, status)) {
+            if (this.store.latestWhatsAppTest(key.id))
+              eventLog(this.store, status === 'failed' ? 'error' : 'info', 'wa_test_' + status);
+            else if (status === 'failed') eventLog(this.store, 'error', 'delivery_failed');
+          }
         } catch {
           eventLog(this.store, 'error', 'receipt_storage_failed');
         }

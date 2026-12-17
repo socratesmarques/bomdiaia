@@ -1,15 +1,18 @@
-import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler } from 'express';
 import { groqModelId, InputError, parseSettings } from './settings.js';
 import { GenerationError, type Generator } from './groq.js';
-import { eventLog, type Mode, type Store } from './store.js';
+import { eventLog, type Message, type Mode, type Store } from './store.js';
 import type { WhatsApp } from './whatsapp.js';
 
 const derive = promisify(scrypt);
 const lifespan = 8 * 60 * 60_000;
+const draftLifespan = 10 * 60_000;
+const validationModel = 'openai/gpt-oss-20b';
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
+type SendDraft = { id: string; revision: number; expiresAt: number; message: Message };
 
 export function webApp(options: {
   store: Store; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey' | 'testConnection'>;
@@ -35,6 +38,7 @@ export function webApp(options: {
   let backingUp = false;
   let sendingTest = false;
   const validationMode = mode === 'validation';
+  const sendDrafts = new Map<string, SendDraft>();
   const app = express();
   app.disable('x-powered-by');
   app.use((_request, response, next) => {
@@ -129,6 +133,7 @@ export function webApp(options: {
 
   app.post('/api/logout', (_request, response) => {
     sessions.delete(response.locals.session);
+    sendDrafts.delete(response.locals.session);
     response.clearCookie(cookieName, cookie).json({ ok: true });
   });
   app.get('/api/state', (_request, response) => {
@@ -165,6 +170,36 @@ export function webApp(options: {
     }
     response.json({ whatsapp: wa.status });
   });
+  app.post('/api/whatsapp/test/preview', async (request, response) => {
+    if (!validationMode) return response.sendStatus(404);
+    const session: string = response.locals.session;
+    const { settings, revision } = store.config();
+    if (request.body?.revision !== revision || !settings.consent || !settings.phone ||
+        request.body?.phone !== settings.phone)
+      return response.status(409).json({ error: 'Selecione o destinatário autorizado e salve a configuração.' });
+    if (wa.status !== 'online')
+      return response.status(409).json({ error: 'Conecte o WhatsApp antes de preparar o teste.' });
+    if (sendingTest || previewing || Date.now() - lastPreview < 3_000)
+      return response.status(429).json({ error: 'Aguarde antes de gerar outra prévia.' });
+    previewing = true;
+    lastPreview = Date.now();
+    for (const [owner, draft] of sendDrafts) {
+      if (draft.expiresAt <= Date.now() || !sessions.has(owner)) sendDrafts.delete(owner);
+    }
+    sendDrafts.delete(session);
+    try {
+      const message = await generator.generate('validation', { source: 'groq', model: validationModel });
+      if (store.config().revision !== revision || wa.status !== 'online' || (sessions.get(session) ?? 0) <= Date.now())
+        return response.status(409).json({ error: 'A sessão, a conexão ou o destinatário mudou. Gere uma nova prévia.' });
+      const draft = { id: randomUUID(), revision, expiresAt: Date.now() + draftLifespan, message };
+      sendDrafts.set(session, draft);
+      response.json({ ...draft, phone: settings.phone, model: validationModel });
+    } catch (error) {
+      response.status(502).json({ error: groqError(error) });
+    } finally {
+      previewing = false;
+    }
+  });
   app.post('/api/whatsapp/test', async (request, response) => {
     if (!validationMode) return response.sendStatus(404);
     const current = store.config();
@@ -176,6 +211,10 @@ export function webApp(options: {
     const id = '3EB0' + createHash('sha256').update(requestId).digest('hex').slice(0, 18).toUpperCase();
     const previous = store.latestWhatsAppTest(id);
     if (previous) return response.status(202).json({ test: previous });
+    const session: string = response.locals.session;
+    const draft = sendDrafts.get(session);
+    if (!draft || draft.id !== requestId || draft.revision !== revision || draft.expiresAt <= Date.now())
+      return response.status(409).json({ error: 'Gere e revise uma nova mensagem antes de confirmar o envio.' });
     if (wa.status !== 'online' || sendingTest)
       return response.status(409).json({ error: 'O WhatsApp precisa estar conectado e sem outro teste em andamento.' });
     sendingTest = true;
@@ -187,11 +226,14 @@ export function webApp(options: {
         eventLog(store, 'warn', 'wa_test_contact_failed');
         return response.status(422).json({ error: 'Não foi possível confirmar esse número no WhatsApp.' });
       }
-      if (store.config().revision !== revision || wa.status !== 'online')
-        return response.status(409).json({ error: 'A configuração ou a conexão mudou. Confirme novamente o destinatário.' });
-      if (!store.reserveWhatsAppTest(id)) return response.status(202).json({ test: store.latestWhatsAppTest(id) });
+      if (store.config().revision !== revision || wa.status !== 'online' ||
+          sendDrafts.get(session) !== draft || draft.expiresAt <= Date.now() || (sessions.get(session) ?? 0) <= Date.now())
+        return response.status(409).json({ error: 'A configuração, sessão ou prévia mudou. Gere uma nova prévia.' });
+      if (!store.reserveWhatsAppTest(id, draft.message, validationModel))
+        return response.status(202).json({ test: store.latestWhatsAppTest(id) });
+      sendDrafts.delete(session);
       try {
-        await send('Olá! Esta é a mensagem de teste do BomDiaIA, conforme combinamos.', id);
+        await send(draft.message.greeting + '\n\n' + draft.message.question, id);
         store.finishWhatsAppTest(id, 'submitted');
         eventLog(store, 'info', 'wa_test_submitted');
       } catch {

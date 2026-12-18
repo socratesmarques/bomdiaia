@@ -11,6 +11,8 @@
 | Postgres Free e Key Value Free | O Postgres Free expira após 30 dias e o Key Value Free não persiste em disco. Migrar o banco não resolveria a suspensão do processo |
 | Cotas do workspace | Horas gratuitas são compartilhadas e exceder cotas pode ocasionar suspensão |
 
+O workflow de keep-alive e um monitor externo descritos em [Deploy](DEPLOY.md) reduzem a suspensão por inatividade, mas não eliminam as demais limitações e consomem as 750 horas mensais do workspace.
+
 O Supabase conserva as configurações, as reservas, o histórico e a sessão cifrada fora do disco efêmero. O cron interno executa apenas enquanto o serviço estiver acordado. Se o serviço voltar dentro da janela, pode tentar o envio do dia. Se voltar após o encerramento, registra uma janela perdida quando houver informações suficientes no banco. Uma agenda com disponibilidade contínua exige um host que permaneça ligado. [Supabase](SUPABASE.md) · [Render Free](https://render.com/docs/free)
 
 [Plano Free](https://render.com/docs/free) · [Discos](https://render.com/docs/disks) · [Cron Jobs](https://render.com/docs/cronjobs)

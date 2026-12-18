@@ -2,16 +2,16 @@
 
 ## Serviço existente
 
-O [BomDiaIA](https://bomdiaia.onrender.com) é um Web Service gratuito no workspace **My Workspace**. Ele compila o `Dockerfile` da branch `dev/bomdiaia`, usa deploy manual e expõe `/healthz`. O modo de validação abre o WhatsApp somente quando necessário para pareamento e teste individual. Os envios agendados estão bloqueados.
+O [BomDiaIA](https://bomdiaia.onrender.com) é um Web Service gratuito no workspace **My Workspace**. Ele compila o `Dockerfile` da branch `main`, usa deploy manual, expõe `/healthz` e armazena os dados e a sessão cifrada do Baileys no Supabase PostgreSQL.
 
 | Configuração de hospedagem | Valor esperado |
 |---|---|
 | Plano e runtime | Free, Docker |
-| Branch atual | `dev/bomdiaia` |
+| Branch atual | `main` |
 | Health check | `/healthz` |
 | Escuta no contêiner | `0.0.0.0`, porta configurada pelo serviço |
 | Diretório de dados | `/app/data` |
-| Modo | `WHATSAPP_VALIDATION=true` |
+| Modos operacionais | Validação com a agenda bloqueada ou real com ativação no painel |
 | Cookies | `SECURE_COOKIE=true` |
 
 Cadastre os valores de `ADMIN_PASSWORD`, `DATA_KEY` e `GROQ_API_KEY` na área **Environment** do próprio serviço. Confirme a presença das chaves sem imprimir seus valores. A integração diz respeito apenas ao serviço `bomdiaia`.
@@ -24,16 +24,21 @@ Cadastre os valores de `ADMIN_PASSWORD`, `DATA_KEY` e `GROQ_API_KEY` na área **
 4. Depois que a revisão que dá suporte ao PostgreSQL estiver disponível na branch configurada no serviço, dispare um deploy manual. Confira `app_ready` com `provider=postgres` e `automaticWhatsApp=false`. Se o banco estiver pausado, a URL estiver incorreta ou a cadeia TLS for rejeitada, o servidor informa uma falha de persistência e o deploy não fica saudável.
 5. Entre no painel, confira as configurações e salve um ajuste de estilo. Após um reinício autorizado, valide a recuperação do mesmo valor e verifique a sessão do WhatsApp à parte.
 
-Para o primeiro deploy dessa mudança, o operador precisa escolher uma revisão que já contenha as migrações. Enquanto o Render continuar seguindo a branch antiga, a simples abertura do pull request não muda a versão publicada.
+## Ativar a agenda após implantação
+
+1. Faça um backup criptografado. Confira o destinatário, o consentimento, o horário, os dias, a Groq e a sessão do WhatsApp no painel autenticado.
+2. Após autorização para ativar a agenda, salve `SIMULATION=false` e `WHATSAPP_VALIDATION=false` e implante a revisão aprovada. A troca de modo mantém a agenda pausada e preserva o consentimento salvo em validação para o mesmo número.
+3. Confira `/healthz`, o provedor PostgreSQL, a recuperação da sessão e a configuração no painel. Use **Ativar envios** fora da janela de envio se precisar separar a ativação de uma tentativa real. A ativação consulta a identidade do destinatário antes de gravar a mudança.
+4. Revise a agenda, o horário local e os logs. `automaticWhatsApp=true` indica que o processo está em modo real. O estado **Envios ativos** no painel confirma a autorização persistida para o agendador. Consulte [Limitações](LIMITACOES.md) para a disponibilidade no Free.
 
 ## Operar pelo MCP do Render
 
 1. Liste os workspaces e os serviços e identifique `bomdiaia` no workspace correto. Use o ID retornado pelo MCP para as chamadas seguintes.
 2. Consulte nome, plano, branch e runtime com `get_service`. Consulte o último deploy com `list_deploys`. Para ver a configuração do ambiente, prefira a listagem de nomes, sem retornar valores de segredos.
-3. Se houver uma autorização de deploy, confirme o commit publicado na branch configurada. Use `trigger_deploy` e monitore o ID retornado até o status `live` ou falha. Para mudanças de ambiente autorizadas, preserve as variáveis existentes e confirme que o modo de validação continua ativo.
-4. Confirme a resposta de `/healthz` e o evento `app_ready` com `mode=validation` e `automaticWhatsApp=false`. Esses sinais verificam a inicialização e o bloqueio da automação. A validação da sessão e da entrega é feita separadamente.
+3. Se houver uma autorização de deploy, confirme o commit publicado na branch configurada. Use `trigger_deploy` e monitore o ID retornado até o status `live` ou falha. Ao atualizar o ambiente, preserve as credenciais existentes e confira o modo autorizado.
+4. Confirme a resposta de `/healthz` e o evento `app_ready` com `provider=postgres` e o modo esperado. Verifique a sessão no painel. Use o histórico para confirmar tentativas e recibos efetivamente registrados.
 
-O merge na `main` não altera a origem do deploy configurado nem dispara deploy neste serviço. Para mudanças só de documentação, a revisão do aplicativo pode permanecer no commit já publicado no Render. Um redeploy do plano Free pode apagar o banco e exigir novo pareamento, então faça backup antes de atualizações se precisar conservar os dados.
+O serviço usa deploy manual após o merge na `main`. Os arquivos locais do plano Free podem desaparecer em um redeploy. O PostgreSQL conserva os dados e as chaves cifradas da sessão, sujeitos à disponibilidade do banco e à validade da sessão no WhatsApp.
 
 ## Referências oficiais
 

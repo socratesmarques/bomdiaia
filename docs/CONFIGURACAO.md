@@ -25,7 +25,7 @@ Use `.env.example` como contrato de configuração local. No Render, defina as v
 | Validação | `WHATSAPP_VALIDATION=true` | WhatsApp real, teste individual mediante confirmação e agenda bloqueada |
 | Real | `SIMULATION=false`, `WHATSAPP_VALIDATION=false` | WhatsApp real, com agenda somente após consentimento salvo e ativação no painel |
 
-Mudar de modo pausa o bot e limpa a confirmação de consentimento. Mantenha o serviço hospedado em validação. O modo real deve ser usado em um host compatível e após autorização explícita para ativar a agenda.
+Mudar de modo pausa o bot. A passagem de validação para real preserva o consentimento já registrado para o mesmo número. Nas demais mudanças de modo, confirme o consentimento novamente. No modo real, **Ativar envios** consulta o WhatsApp para confirmar a identidade do destinatário salvo. Ao trocar o número, salve a autorização do novo destinatário e ative a agenda em uma ação separada.
 
 ## Groq e estilo
 

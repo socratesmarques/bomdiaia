@@ -5,13 +5,13 @@
 | Recurso | Impacto |
 |---|---|
 | Web Service Free | A instância pode dormir após 15 minutos sem tráfego de entrada. Enquanto ela está parada, o cron local e a conexão do WhatsApp também ficam parados |
-| Disco efêmero | Suspensão por inatividade, reinício e redeploy podem descartar o SQLite, a sessão, o histórico e as travas diárias |
+| Disco efêmero | Suspensão por inatividade, reinício e redeploy podem descartar dados mantidos localmente, como um banco SQLite |
 | Disco persistente | Disponível para serviços pagos compatíveis |
 | Cron Jobs | Há cobrança mínima mensal e o job não pode acessar disco persistente |
 | Postgres Free e Key Value Free | O Postgres Free expira após 30 dias e o Key Value Free não persiste em disco. Migrar o banco não resolveria a suspensão do processo |
 | Cotas do workspace | Horas gratuitas são compartilhadas e exceder cotas pode ocasionar suspensão |
 
-O **agendamento automático está bloqueado** no serviço atual. O suporte ao Supabase pode conservar configurações e dados fora do disco efêmero do Render. A configuração hospedada ainda precisa ser validada e o banco remoto não impede que o processo do Render durma. Para testar uma agenda contínua, é necessário um host disponível permanentemente. A suspensão do Render não deve ser contornada com tráfego artificial. [Supabase](SUPABASE.md)
+O Supabase conserva as configurações, as reservas, o histórico e a sessão cifrada fora do disco efêmero. O cron interno executa apenas enquanto o serviço estiver acordado. Se o serviço voltar dentro da janela, pode tentar o envio do dia. Se voltar após o encerramento, registra uma janela perdida quando houver informações suficientes no banco. Uma agenda com disponibilidade contínua exige um host que permaneça ligado. [Supabase](SUPABASE.md) · [Render Free](https://render.com/docs/free)
 
 [Plano Free](https://render.com/docs/free) · [Discos](https://render.com/docs/disks) · [Cron Jobs](https://render.com/docs/cronjobs)
 

@@ -139,6 +139,44 @@ test('reinício após o QR usa as credenciais persistidas em um novo socket', as
   }
 });
 
+test('uma instância substituída para sem bloquear a recuperação da próxima', async t => {
+  const store = memory(t);
+  const first = new EventEmitter();
+  const next = new EventEmitter();
+  const original = new WhatsAppLink(store, false, options => {
+    options.auth!.creds.registered = true;
+    return { ev: first, end() {} } as unknown as WASocket;
+  });
+  t.after(() => original.stop());
+  await original.connect();
+  first.emit('creds.update', {});
+  first.emit('connection.update', { connection: 'open' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.ok(store.read('wa/credentials'));
+  first.emit('connection.update', { connection: 'close', lastDisconnect: {
+    error: { output: { statusCode: DisconnectReason.connectionReplaced } },
+  } });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(original.status, 'blocked');
+  assert.equal(store.read('wa/blocked'), undefined);
+
+  const restored = new WhatsAppLink(store, false, options => {
+    assert.equal(options.auth!.creds.registered, true);
+    return { ev: next, end() {} } as unknown as WASocket;
+  });
+  t.after(() => restored.stop());
+  store.write('wa/blocked', String(DisconnectReason.forbidden));
+  await restored.restore();
+  assert.equal(restored.status, 'blocked');
+  assert.equal(store.read('wa/blocked'), String(DisconnectReason.forbidden));
+  store.write('wa/blocked', String(DisconnectReason.connectionReplaced));
+  await restored.restore();
+  next.emit('connection.update', { connection: 'open' });
+  assert.equal(restored.status, 'online');
+  assert.equal(store.read('wa/blocked'), undefined);
+  assert.ok(store.events().some(event => event.code === 'wa_session_recovered'));
+});
+
 test('o teste de recuperação reabre a sessão e desconectar remove as credenciais', async t => {
   const store = memory(t);
   const sockets = [new EventEmitter(), new EventEmitter()];

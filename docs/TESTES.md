@@ -51,6 +51,7 @@ No Supabase hospedado, o backup importado preservou as configurações após um 
 
 ## Ativação da agenda
 
-- A suíte passou em 34 testes com PostgreSQL 16 local e TLS. Duas instâncias concorrentes do agendador produziram uma única tentativa. Uma nova instância, com outra conexão, respeitou a reserva após um resultado incerto do transporte simulado.
+- A suíte passou em 35 testes com PostgreSQL 16 local e TLS. Duas instâncias concorrentes do agendador produziram uma única tentativa. Uma nova instância, com outra conexão, respeitou a reserva após um resultado incerto do transporte simulado.
 - Os testes conferiram a preservação do consentimento na passagem de validação para real, a pausa inicial, a rejeição da ativação diante de identidade divergente e a pausa ao trocar o contato.
 - O Playwright verificou que o painel manteve a agenda pausada após uma identidade divergente, ativou após uma identidade confirmada e permitiu pausar novamente. O WhatsApp foi simulado em todos esses cenários.
+- O teste de recuperação simulou a troca de instâncias durante um deploy. O socket substituído ficou bloqueado no processo antigo, e o novo recuperou a sessão salva. O teste também confirmou que um bloqueio por sessão proibida continua impedindo a recuperação automática.

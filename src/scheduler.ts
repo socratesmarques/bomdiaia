@@ -3,6 +3,7 @@ import { fingerprint, GenerationError } from './groq.js';
 import { dueDay, localCalendar, timezone, type Settings } from './settings.js';
 import { eventLog, type Mode, type Store, type Message } from './store.js';
 import type { WhatsApp } from './whatsapp.js';
+import { recipientFailure } from './whatsapp-errors.js';
 
 export class Scheduler {
   private pending?: Promise<void>;
@@ -79,8 +80,8 @@ export class Scheduler {
       }
       try {
         send = await this.wa.prepare(settings.phone);
-      } catch {
-        eventLog(this.store, 'warn', 'wa_contact_failed');
+      } catch (error) {
+        eventLog(this.store, 'warn', recipientFailure(error).code);
         return;
       }
     }

@@ -83,8 +83,8 @@ test('reconexão diferencia reinício de pareamento, falhas temporárias e confl
 test('o adaptador retira QR ao conectar e descarta sessão revogada', async t => {
   const store = memory(t);
   const ev = new EventEmitter();
-  const fake = { ev, end() {}, onWhatsApp: async () => [{ exists: true, jid: '5585999999999@s.whatsapp.net' }],
-    sendMessage: async (jid: string) => { assert.equal(jid, '5585999999999@s.whatsapp.net'); return { key: { id: 'test' } }; },
+  const fake = { ev, end() {}, onWhatsApp: async () => [{ exists: true, jid: '558599999999:2@s.whatsapp.net' }],
+    sendMessage: async (jid: string) => { assert.equal(jid, '558599999999@s.whatsapp.net'); return { key: { id: 'test' } }; },
   } as unknown as WASocket;
   const link = new WhatsAppLink(store, false, () => fake);
   t.after(() => link.stop());

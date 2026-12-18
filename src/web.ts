@@ -6,6 +6,7 @@ import { groqModelId, InputError, parseSettings } from './settings.js';
 import { GenerationError, type Generator } from './groq.js';
 import { eventLog, type Message, type Mode, type Store } from './store.js';
 import type { WhatsApp } from './whatsapp.js';
+import { recipientFailure } from './whatsapp-errors.js';
 
 const derive = promisify(scrypt);
 const lifespan = 8 * 60 * 60_000;
@@ -222,9 +223,10 @@ export function webApp(options: {
       let send: Awaited<ReturnType<WhatsApp['prepare']>>;
       try {
         send = await wa.prepare(current.settings.phone);
-      } catch {
-        eventLog(store, 'warn', 'wa_test_contact_failed');
-        return response.status(422).json({ error: 'Não foi possível confirmar esse número no WhatsApp.' });
+      } catch (error) {
+        const failure = recipientFailure(error);
+        eventLog(store, 'warn', failure.code);
+        return response.status(failure.status).json({ error: failure.message });
       }
       if (store.config().revision !== revision || wa.status !== 'online' ||
           sendDrafts.get(session) !== draft || draft.expiresAt <= Date.now() || (sessions.get(session) ?? 0) <= Date.now())

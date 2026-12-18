@@ -27,6 +27,8 @@ Defina `WHATSAPP_VALIDATION=true` e reinicie o serviço. Esse modo tem prioridad
 
 Recuperar um socket é diferente de recuperar um disco perdido. No Render gratuito, a recuperação pode ser testada enquanto a instância e o banco permanecem disponíveis. Após suspensão, reinicialização ou novo deploy, o SQLite local pode ser descartado e o pareamento deve ser refeito. Para testar reinicialização com os mesmos dados, use o Docker Compose com volume persistente.
 
+O teste consulta primeiro o número internacional autorizado. Quando o WhatsApp não encontra a forma exata, o aplicativo pode consultar a forma equivalente de um celular brasileiro com ou sem o nono dígito. Ele limita essa variação a prefixos históricos de celular, preservando DDI e DDD. O identificador retornado deve corresponder a um número autorizado ou ter um vínculo LID confirmado pelo Baileys. Respostas ambíguas, números diferentes ou LIDs sem vínculo interrompem o envio. Os registros de diagnóstico usam códigos sem números de telefone ou credenciais.
+
 ## Ativar envios reais
 
 1. Após autorização para habilitar a agenda, pause o bot antes de trocar de modo, defina `WHATSAPP_VALIDATION=false` e `SIMULATION=false` em `.env` e reinicie a aplicação. Para Docker Compose, execute novamente `docker compose up -d` para aplicar o ambiente.

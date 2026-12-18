@@ -5,6 +5,8 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { eventLog, type Receipt, type Store } from './store.js';
+import { WhatsAppRecipientError } from './whatsapp-errors.js';
+import { resolveWhatsAppRecipient } from './whatsapp-recipient.js';
 
 const silent = pino({ level: 'silent' });
 const credentialName = 'wa/credentials';
@@ -223,12 +225,10 @@ export class WhatsAppLink implements WhatsApp {
   }
 
   async prepare(phone: string) {
-    if (!/^\+[1-9]\d{7,14}$/.test(phone)) throw new Error('wa_contact_invalid');
     const socket = this.socket;
-    if (!socket || this.status !== 'online') throw new Error('wa_offline');
-    const individualJid = phone.slice(1) + '@s.whatsapp.net';
-    const lookup = await socket.onWhatsApp(individualJid);
-    if (!lookup?.some(result => result.exists && result.jid === individualJid)) throw new Error('wa_contact_unavailable');
+    if (!socket || this.status !== 'online') throw new WhatsAppRecipientError('wa_offline');
+    const individualJid = await resolveWhatsAppRecipient(socket, phone);
+    if (socket !== this.socket || this.status !== 'online') throw new WhatsAppRecipientError('wa_offline');
     return async (text: string, id: string) => {
       if (socket !== this.socket || this.status !== 'online') throw new Error('wa_offline');
       const result = await socket.sendMessage(individualJid, { text }, { messageId: id });

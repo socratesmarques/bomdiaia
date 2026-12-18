@@ -47,4 +47,10 @@ A suíte com 32 testes passou no Node.js 22 e 24 com PostgreSQL 16 local e TLS. 
 - Simulei uma interrupção na rede PostgreSQL, verifiquei HTTP 503 com erro sanitizado e confirmei que a instância voltou a ler os dados após restaurar a conexão. Uma CA ausente no ambiente de teste foi rejeitada.
 - O Playwright verificou salvamento e recarga de estilo e modelo no painel ligado ao PostgreSQL local, além da mensagem exibida diante de um HTTP 503 simulado no navegador. Nenhum teste fez envio real de WhatsApp.
 
-Supabase hospedado e recuperação de uma sessão real após deploy com PostgreSQL continuam pendentes de configuração e verificação no ambiente de destino.
+No Supabase hospedado, o backup importado preservou as configurações após um redeploy controlado no Render. A comparação incluiu estilo, modelo Groq e histórico disponível.
+
+## Ativação da agenda
+
+- A suíte passou em 34 testes com PostgreSQL 16 local e TLS. Duas instâncias concorrentes do agendador produziram uma única tentativa. Uma nova instância, com outra conexão, respeitou a reserva após um resultado incerto do transporte simulado.
+- Os testes conferiram a preservação do consentimento na passagem de validação para real, a pausa inicial, a rejeição da ativação diante de identidade divergente e a pausa ao trocar o contato.
+- O Playwright verificou que o painel manteve a agenda pausada após uma identidade divergente, ativou após uma identidade confirmada e permitiu pausar novamente. O WhatsApp foi simulado em todos esses cenários.

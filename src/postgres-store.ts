@@ -4,7 +4,7 @@ import { checkServerIdentity } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import pg, { type PoolClient, type QueryResultRow } from 'pg';
 import {
-  Store, decodeConfig, logger, openValue, receiptPredecessors, sealValue,
+  Store, decodeConfig, logger, openValue, receiptPredecessors, sealValue, settingsAfterModeChange,
   type Config, type Delivery, type Message, type Mode, type Persistence, type Receipt,
 } from './store.js';
 import { PersistenceUnavailable } from './database-error.js';
@@ -161,9 +161,10 @@ export class PostgresStore implements Persistence {
 
   async initializeMode(mode: Mode) {
     await this.locked(async client => {
-      if (await this.readFrom('mode', client) === mode) return;
+      const previous = await this.readFrom('mode', client);
+      if (previous === mode) return;
       const config = decodeConfig(await this.readFrom('config', client));
-      const settings = { ...config.settings, active: false, consent: false };
+      const settings = settingsAfterModeChange(config.settings, previous, mode);
       await this.writeTo('mode', mode, client);
       await this.writeTo('config', JSON.stringify({ ...config, settings, revision: config.revision + 1 }), client);
     });

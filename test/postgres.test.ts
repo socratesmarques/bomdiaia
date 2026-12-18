@@ -18,6 +18,7 @@ import { Generator, fingerprint } from '../src/groq.js';
 import { PersistenceUnavailable } from '../src/database-error.js';
 import { webApp } from '../src/web.js';
 import { authState } from '../src/whatsapp.js';
+import { Scheduler } from '../src/scheduler.js';
 
 const provided = process.env.BOMDIAIA_TEST_DATABASE_URL;
 const password = 'isolated-panel-password';
@@ -262,4 +263,38 @@ test('PostgreSQL real preserva configuração no reinício, migra sem duplicar e
   available = true;
   assert.equal((await fetch(root + '/healthz')).status, 200);
   assert.equal((await store.config()).settings.style, updatedStyle);
+
+  await store.initializeMode('real');
+  const paused = await store.config();
+  assert.equal(paused.settings.consent, true);
+  assert.equal(paused.settings.active, false);
+  assert.equal(await store.saveConfig(paused.revision, {
+    ...paused, revision: paused.revision + 1, settings: { ...paused.settings, active: true },
+  }), true);
+  const now = () => new Date('2026-12-16T12:20:00Z');
+  const candidate = { ...message, question: 'Qual parte do dia você gosta de passar ao ar livre?' };
+  let sends = 0;
+  const transport = { status: 'online' as const, prepare: async (recipient: string) => {
+    assert.equal(recipient, phone);
+    return async () => { sends++; throw new Error('retorno do transporte indisponível'); };
+  } };
+  const other = await PostgresStore.connect(env, key);
+  try {
+    await Promise.all([store, other].map(connection =>
+      new Scheduler(connection, transport, async () => candidate, 'real', now).tick()));
+    assert.equal(sends, 1);
+  } finally {
+    await other.close();
+  }
+
+  const restarted = await PostgresStore.connect(env, key);
+  try {
+    await restarted.initializeMode('real');
+    assert.equal((await restarted.config()).settings.active, true);
+    await new Scheduler(restarted, transport, async () => candidate, 'real', now).tick();
+    assert.equal(sends, 1);
+    assert.equal((await restarted.history()).find(row => row.day === '2026-12-16')?.status, 'uncertain');
+  } finally {
+    await restarted.close();
+  }
 });

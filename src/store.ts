@@ -18,6 +18,12 @@ export interface Delivery extends Message {
 }
 
 export type Config = { settings: Settings; revision: number; groqKey?: string };
+
+export function settingsAfterModeChange(settings: Settings, previous: string | undefined, mode: Mode): Settings {
+  // Validation uses the real WhatsApp account. Simulation consent cannot authorize a real send.
+  return { ...settings, active: false, consent: previous === 'validation' && mode === 'real' && settings.consent };
+}
+
 export const receiptPredecessors: Record<Receipt, string[]> = {
   failed: ['attempting', 'submitted', 'uncertain'],
   sent: ['attempting', 'submitted', 'uncertain', 'failed'],
@@ -187,14 +193,14 @@ export class Store {
   }
 
   initializeMode(mode: Mode) {
-    const previous = this.read('mode');
-    if (previous === mode) return;
-    const config = this.config();
-    const settings = { ...config.settings, active: false, consent: false };
-    this.writeBatch([
-      ['mode', mode],
-      ['config', JSON.stringify({ ...config, settings, revision: config.revision + 1 })],
-    ]);
+    this.transaction(() => {
+      const previous = this.read('mode');
+      if (previous === mode) return;
+      const config = this.config();
+      const settings = settingsAfterModeChange(config.settings, previous, mode);
+      this.write('mode', mode);
+      this.write('config', JSON.stringify({ ...config, settings, revision: config.revision + 1 }));
+    });
   }
 
   hasDay(day: string, mode: Mode) {

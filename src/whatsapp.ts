@@ -76,7 +76,9 @@ export class WhatsAppLink implements WhatsApp {
   async restore() {
     if (this.simulation) return;
     try {
-      if (await this.store.read('wa/blocked')) {
+      const blocked = await this.store.read('wa/blocked');
+      // A previous instance may have recorded a replacement during a rolling deploy.
+      if (blocked && blocked !== String(DisconnectReason.connectionReplaced)) {
         this.status = 'blocked';
       } else if (await this.store.read(credentialName)) {
         await this.connect();
@@ -169,7 +171,9 @@ export class WhatsAppLink implements WhatsApp {
           eventLog(this.store, 'warn', 'wa_logged_out', code);
         } else if (retryDelay(code, this.attempt) === undefined) {
           this.status = 'blocked';
-          await this.enqueueAuth(async () => { await this.store.write('wa/blocked', String(code)); });
+          // Stop this socket on replacement without blocking another instance from restoring it.
+          if (code !== DisconnectReason.connectionReplaced)
+            await this.enqueueAuth(async () => { await this.store.write('wa/blocked', String(code)); });
           eventLog(this.store, 'error', 'wa_blocked', code);
         } else {
           if (code !== DisconnectReason.restartRequired) eventLog(this.store, 'warn', 'wa_reconnecting', code);

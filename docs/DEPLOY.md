@@ -16,6 +16,15 @@ O [BomDiaIA](https://bomdiaia.onrender.com) é um Web Service gratuito no worksp
 
 Cadastre os valores de `ADMIN_PASSWORD`, `DATA_KEY` e `GROQ_API_KEY` na área **Environment** do próprio serviço. Confirme a presença das chaves sem imprimir seus valores. A integração diz respeito apenas ao serviço `bomdiaia`.
 
+## Manter o serviço acordado
+
+O Render Free suspende a instância após 15 minutos sem tráfego de entrada. O workflow [`.github/workflows/keepalive.yml`](../.github/workflows/keepalive.yml), ativo na `main`, consulta `/healthz` a cada cinco minutos e mantém o processo e a conexão com o banco ativos. O endpoint executa uma leitura no banco, o que também evita a pausa por inatividade do Supabase.
+
+- O agendador do GitHub Actions é best-effort: execuções podem atrasar. O workflow é desativado após 60 dias sem atividade no repositório público; reative-o ou faça um commit periódico.
+- Para redundância, configure um monitor externo gratuito, como o cron-job.org a cada cinco minutos ou o UptimeRobot, apontando para `https://bomdiaia.onrender.com/healthz`.
+- Cada hora acordada consome as 750 horas mensais do workspace. Vinte e quatro horas por dia usam cerca de 744 horas em um mês de 31 dias, perto do limite; se ele for atingido, o Render suspende os serviços gratuitos até o mês seguinte. Para criar folga, restrinja o cron a uma janela, por exemplo `*/5 8-23 * * *` em UTC, que cobre 05:00–20:59 em Fortaleza. O plano pago elimina a suspensão.
+- O workflow não envia mensagens nem altera a agenda. Ele apenas consulta o health check público.
+
 ## Ativar a persistência Supabase
 
 1. Crie e configure um projeto Free conforme [Supabase](SUPABASE.md). Copie a URL do Session pooler no painel do Supabase.

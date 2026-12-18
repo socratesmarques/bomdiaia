@@ -4,22 +4,23 @@ import makeWASocket, {
 } from 'baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { eventLog, type Receipt, type Store } from './store.js';
+import { eventLog, type Receipt, type Persistence } from './store.js';
 import { WhatsAppRecipientError } from './whatsapp-errors.js';
 import { resolveWhatsAppRecipient } from './whatsapp-recipient.js';
 
 const silent = pino({ level: 'silent' });
 const credentialName = 'wa/credentials';
 
-export function authState(store: Store, isCurrent = () => true): AuthenticationState {
-  const saved = store.read(credentialName);
+export async function authState(store: Persistence, isCurrent = () => true,
+  write = (operation: () => Promise<void>) => operation()): Promise<AuthenticationState> {
+  const saved = await store.read(credentialName);
   return {
     creds: saved ? JSON.parse(saved, BufferJSON.reviver) : initAuthCreds(),
     keys: {
-      get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]) {
+      async get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]) {
         const found: Record<string, SignalDataTypeMap[T]> = Object.create(null);
         for (const id of ids) {
-          const raw = store.read('wa/' + type + '/' + id);
+          const raw = await store.read('wa/' + type + '/' + id);
           if (!raw) continue;
           const parsed = JSON.parse(raw, BufferJSON.reviver);
           found[id] = type === 'app-state-sync-key' ? proto.Message.AppStateSyncKeyData.fromObject(parsed) as unknown as SignalDataTypeMap[T] : parsed;
@@ -28,9 +29,12 @@ export function authState(store: Store, isCurrent = () => true): AuthenticationS
       },
       set(data) {
         if (!isCurrent()) return;
-        store.writeBatch(Object.entries(data).flatMap(([type, records]) =>
+        const records = Object.entries(data).flatMap(([type, records]) =>
           Object.entries(records).map(([id, value]): [string, string | null] =>
-            ['wa/' + type + '/' + id, value == null ? null : JSON.stringify(value, BufferJSON.replacer)])));
+            ['wa/' + type + '/' + id, value == null ? null : JSON.stringify(value, BufferJSON.replacer)]));
+        return write(async () => {
+          await store.writeBatch(records);
+        });
       },
     },
   };
@@ -48,12 +52,12 @@ type LinkStatus = 'idle' | 'connecting' | 'qr' | 'online' | 'retrying' | 'discon
 
 export interface WhatsApp {
   status: LinkStatus;
-  connect(): void;
-  reconnect?(): boolean;
+  connect(): void | Promise<void>;
+  reconnect?(): boolean | Promise<boolean>;
   disconnect?(): Promise<boolean>;
   qrImage(): Promise<string | undefined>;
   prepare(phone: string): Promise<(message: string, id: string) => Promise<void>>;
-  stop(): void;
+  stop(): void | Promise<void>;
 }
 
 export class WhatsAppLink implements WhatsApp {
@@ -62,33 +66,42 @@ export class WhatsAppLink implements WhatsApp {
   private qr?: { value: string; expires: number; image?: Promise<string> };
   private attempt = 0;
   private stopped = false;
+  private authWrites = Promise.resolve();
   status: LinkStatus = 'idle';
 
-  constructor(private store: Store, private simulation: boolean, private createSocket = makeWASocket) {
+  constructor(private store: Persistence, private simulation: boolean, private createSocket = makeWASocket) {
     if (simulation) this.status = 'simulation';
   }
 
-  restore() {
+  async restore() {
     if (this.simulation) return;
-    if (this.store.read('wa/blocked')) {
-      this.status = 'blocked';
-    } else if (this.store.read(credentialName)) {
-      this.connect();
+    try {
+      if (await this.store.read('wa/blocked')) {
+        this.status = 'blocked';
+      } else if (await this.store.read(credentialName)) {
+        await this.connect();
+      }
+    } catch {
+      this.storageFailure();
     }
   }
 
-  connect() {
-    if (this.stopped || this.simulation || this.socket || this.timer) return;
+  async connect() {
+    if (this.stopped || this.simulation || this.socket || this.timer ||
+        this.status === 'connecting' || this.status === 'disconnecting') return;
     this.status = 'connecting';
     let state: AuthenticationState;
     let current: WASocket | undefined;
     try {
-      this.store.write('wa/blocked', null);
-      state = authState(this.store, () => current === this.socket && !this.stopped);
+      await this.authWrites;
+      await this.store.write('wa/blocked', null);
+      state = await authState(this.store, () => current === this.socket && !this.stopped,
+        operation => this.enqueueAuth(operation));
     } catch {
       this.storageFailure();
       return;
     }
+    if (this.stopped) return;
     const restoring = Boolean(state.creds.me || state.creds.registered);
     let showedQr = false;
     try {
@@ -105,13 +118,11 @@ export class WhatsAppLink implements WhatsApp {
     }
     current.ev.on('creds.update', () => {
       if (this.socket !== current || this.stopped) return;
-      try {
-        this.store.write(credentialName, JSON.stringify(state.creds, BufferJSON.replacer));
-      } catch {
-        this.storageFailure();
-      }
+      const serialized = JSON.stringify(state.creds, BufferJSON.replacer);
+      void this.enqueueAuth(async () => { await this.store.write(credentialName, serialized); })
+        .catch(() => { if (this.socket === current) this.storageFailure(); });
     });
-    current.ev.on('messages.update', updates => {
+    current.ev.on('messages.update', async updates => {
       if (this.socket !== current || this.stopped) return;
       for (const { key, update } of updates) {
         if (!key.fromMe || !key.id || update.status == null) continue;
@@ -120,8 +131,8 @@ export class WhatsAppLink implements WhatsApp {
           : update.status === WAMessageStatus.SERVER_ACK ? 'sent'
           : update.status === WAMessageStatus.ERROR ? 'failed' : undefined;
         try {
-          if (status && this.store.receipt(key.id, status)) {
-            if (this.store.latestWhatsAppTest(key.id))
+          if (status && await this.store.receipt(key.id, status)) {
+            if (await this.store.latestWhatsAppTest(key.id))
               eventLog(this.store, status === 'failed' ? 'error' : 'info', 'wa_test_' + status);
             else if (status === 'failed') eventLog(this.store, 'error', 'delivery_failed');
           }
@@ -130,7 +141,7 @@ export class WhatsAppLink implements WhatsApp {
         }
       }
     });
-    current.ev.on('connection.update', ({ connection, qr, lastDisconnect }) => {
+    current.ev.on('connection.update', async ({ connection, qr, lastDisconnect }) => {
       if (this.socket !== current || this.stopped) return;
       if (qr) {
         this.qr = { value: qr, expires: Date.now() + 25_000 };
@@ -152,12 +163,13 @@ export class WhatsAppLink implements WhatsApp {
       const code = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       try {
         if (code === DisconnectReason.loggedOut) {
-          this.store.clearWhatsApp();
+          this.status = 'disconnecting';
+          await this.enqueueAuth(async () => { await this.store.clearWhatsApp(); });
           this.status = 'idle';
           eventLog(this.store, 'warn', 'wa_logged_out', code);
         } else if (retryDelay(code, this.attempt) === undefined) {
-          this.store.write('wa/blocked', String(code));
           this.status = 'blocked';
+          await this.enqueueAuth(async () => { await this.store.write('wa/blocked', String(code)); });
           eventLog(this.store, 'error', 'wa_blocked', code);
         } else {
           if (code !== DisconnectReason.restartRequired) eventLog(this.store, 'warn', 'wa_reconnecting', code);
@@ -169,11 +181,17 @@ export class WhatsAppLink implements WhatsApp {
     });
   }
 
+  private enqueueAuth(operation: () => Promise<void>) {
+    const pending = this.authWrites.then(operation);
+    this.authWrites = pending.catch(() => {});
+    return pending;
+  }
+
   private retry(code?: number) {
     this.status = 'retrying';
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      this.connect();
+      void this.connect();
     }, retryDelay(code, this.attempt++) ?? 60_000);
     this.timer.unref();
   }
@@ -192,8 +210,11 @@ export class WhatsAppLink implements WhatsApp {
     if (this.qr === qr && qr.expires > Date.now()) return image;
   }
 
-  reconnect() {
-    if (this.stopped || this.status !== 'online' || !this.store.read(credentialName)) return false;
+  async reconnect() {
+    const socket = this.socket;
+    if (this.stopped || this.status !== 'online' || !socket) return false;
+    await this.authWrites;
+    if (!await this.store.read(credentialName) || this.socket !== socket || this.status !== 'online') return false;
     this.closeSocket();
     this.retry(DisconnectReason.restartRequired);
     eventLog(this.store, 'info', 'wa_session_recovery_started');
@@ -208,13 +229,13 @@ export class WhatsAppLink implements WhatsApp {
       await socket.logout();
     } catch {
       this.status = this.socket === socket ? 'online' : 'blocked';
-      if (this.status === 'blocked') this.store.write('wa/blocked', 'logout_failed');
+      if (this.status === 'blocked') await this.store.write('wa/blocked', 'logout_failed');
       eventLog(this.store, 'warn', 'wa_disconnect_failed');
       throw new Error('wa_disconnect_failed');
     }
     this.closeSocket();
     try {
-      this.store.clearWhatsApp();
+      await this.enqueueAuth(async () => { await this.store.clearWhatsApp(); });
     } catch {
       this.storageFailure();
       throw new Error('wa_storage_failed');
@@ -236,10 +257,11 @@ export class WhatsAppLink implements WhatsApp {
     };
   }
 
-  stop() {
+  async stop() {
     this.stopped = true;
     clearTimeout(this.timer);
     this.closeSocket();
+    await this.authWrites;
   }
 
   private closeSocket() {

@@ -1,7 +1,8 @@
 import cron from 'node-cron';
 import { fingerprint, GenerationError } from './groq.js';
 import { dueDay, localCalendar, timezone, type Settings } from './settings.js';
-import { eventLog, type Mode, type Store, type Message } from './store.js';
+import { eventLog, type Mode, type Persistence, type Message } from './store.js';
+import { PersistenceUnavailable } from './database-error.js';
 import type { WhatsApp } from './whatsapp.js';
 import { recipientFailure } from './whatsapp-errors.js';
 
@@ -13,7 +14,7 @@ export class Scheduler {
   lastCheck?: string;
 
   constructor(
-    private store: Store,
+    private store: Persistence,
     private wa: Pick<WhatsApp, 'status' | 'prepare'>,
     private generate: (mode: Mode) => Promise<Message>,
     private mode: Mode,
@@ -29,7 +30,8 @@ export class Scheduler {
 
   tick() {
     if (this.stopped || this.mode === 'validation') return Promise.resolve();
-    this.pending ??= this.run().catch(() => eventLog(this.store, 'error', 'scheduler_failed'))
+    this.pending ??= this.run().catch(error => eventLog(this.store, 'error',
+      error instanceof PersistenceUnavailable ? 'database_unavailable' : 'scheduler_failed'))
       .finally(() => { this.pending = undefined; });
     return this.pending;
   }
@@ -40,13 +42,13 @@ export class Scheduler {
     await this.pending;
   }
 
-  private audit(settings: Settings, revision: number, now: Date) {
+  private async audit(settings: Settings, revision: number, now: Date) {
     const { day, time } = localCalendar(now);
     const closed = time > '10:00';
     const checkpoint = [day, revision, closed].join('/');
     if (this.checkpoint === checkpoint) return;
     const key = 'schedule/cursor/' + this.mode;
-    const previous = this.store.read(key);
+    const previous = await this.store.read(key);
     if (previous && settings.active && settings.consent && settings.phone) {
       const [since, previousRevision, wasClosed] = previous.split('/');
       if (Number(previousRevision) === revision) {
@@ -55,22 +57,22 @@ export class Scheduler {
           const date = localCalendar(new Date(today - offset * 86_400_000));
           if (date.day < since || (date.day === since && wasClosed === 'true') ||
               !settings.days.includes(date.weekday)) continue;
-          if (this.store.missed(date.day, this.mode, revision)) eventLog(this.store, 'warn', 'schedule_missed');
+          if (await this.store.missed(date.day, this.mode, revision)) eventLog(this.store, 'warn', 'schedule_missed');
         }
       }
     }
-    this.store.write(key, checkpoint);
+    await this.store.write(key, checkpoint);
     this.checkpoint = checkpoint;
   }
 
   private async run() {
-    const { settings, revision } = this.store.config();
+    const { settings, revision } = await this.store.config();
     const now = this.now();
     this.lastCheck = now.toISOString();
-    this.audit(settings, revision, now);
+    await this.audit(settings, revision, now);
     const day = dueDay(settings, now);
-    if (!day || this.store.hasDay(day, this.mode)) return;
-    if (!this.store.delayAttempt(day, this.mode, revision, now.getTime())) return;
+    if (!day || await this.store.hasDay(day, this.mode)) return;
+    if (!await this.store.delayAttempt(day, this.mode, revision, now.getTime())) return;
 
     let send: ((message: string, id: string) => Promise<void>) | undefined;
     if (this.mode === 'real') {
@@ -90,31 +92,35 @@ export class Scheduler {
     try {
       message = await this.generate(this.mode);
     } catch (error) {
+      if (error instanceof PersistenceUnavailable) throw error;
       if (error instanceof GenerationError) eventLog(this.store, 'warn', error.code, error.status);
       else eventLog(this.store, 'error', 'generation_failed');
       return;
     }
 
     const id = send ? (await import('baileys')).generateMessageIDV2() : undefined;
-    const current = this.store.config();
+    const current = await this.store.config();
     if (this.stopped || current.revision !== revision || dueDay(current.settings, this.now()) !== day ||
         (this.mode === 'real' && this.wa.status !== 'online')) return;
-    if (!this.store.reserve(day, this.mode, message, fingerprint(message.question), id)) return;
+    if (!await this.store.reserve(day, this.mode, message, fingerprint(message.question), id)) return;
 
     if (message.source === 'fallback') eventLog(this.store, 'warn', 'delivery_fallback');
     if (!send || !id) {
       eventLog(this.store, 'info', 'delivery_simulated');
       return;
     }
+    const reservedConfig = await this.store.config();
+    if (this.stopped || reservedConfig.revision !== revision || dueDay(reservedConfig.settings, this.now()) !== day ||
+        this.wa.status !== 'online') return;
     // From here the outcome may be ambiguous after a network drop or process exit.
     try {
       await send(message.greeting + '\n\n' + message.question, id);
     } catch {
-      this.store.finalize(day, 'uncertain');
+      await this.store.finalize(day, 'uncertain');
       eventLog(this.store, 'error', 'delivery_uncertain');
       return;
     }
-    this.store.finalize(day, 'submitted');
+    await this.store.finalize(day, 'submitted');
     eventLog(this.store, 'info', 'delivery_submitted');
   }
 }

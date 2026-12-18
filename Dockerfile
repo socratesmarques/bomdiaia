@@ -15,6 +15,7 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY public ./public
 COPY views ./views
+COPY migrations ./migrations
 USER node
 EXPOSE 3000
 CMD ["node", "dist/src/index.js"]

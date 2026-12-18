@@ -51,7 +51,7 @@ test('cofre e reserva sobrevivem a reabertura, com autenticação da chave', asy
   const key = randomBytes(32);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let store = new Store(file, key);
-  await authState(store).keys.set({ 'pre-key': { '1': { public: Buffer.from([1, 2]), private: Buffer.from([3, 4]) } } });
+  await (await authState(store)).keys.set({ 'pre-key': { '1': { public: Buffer.from([1, 2]), private: Buffer.from([3, 4]) } } });
   assert.equal(store.reserve('2026-12-14', 'real', message, fingerprint(message.question)), true);
   store.write('example', 'credencial-de-teste');
   store.close();
@@ -60,7 +60,7 @@ test('cofre e reserva sobrevivem a reabertura, com autenticação da chave', asy
   store = new Store(file, key);
   try {
     assert.equal(store.read('example'), 'credencial-de-teste');
-    const keys = await authState(store).keys.get('pre-key', ['1', '2']);
+    const keys = await (await authState(store)).keys.get('pre-key', ['1', '2']);
     assert.deepEqual(keys['1'].public, Buffer.from([1, 2]));
     assert.equal(keys['2'], undefined);
     assert.equal(store.reserve('2026-12-14', 'real', message, 'outra'), false);
@@ -88,10 +88,11 @@ test('o adaptador retira QR ao conectar e descarta sessão revogada', async t =>
   } as unknown as WASocket;
   const link = new WhatsAppLink(store, false, () => fake);
   t.after(() => link.stop());
-  link.connect();
+  await link.connect();
   ev.emit('connection.update', { qr: 'synthetic-qr' });
   assert.match((await link.qrImage()) ?? '', /^data:image\/png;base64,/);
   ev.emit('creds.update', {});
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.ok(store.read('wa/credentials'));
   ev.emit('connection.update', { connection: 'open' });
   assert.equal(await link.qrImage(), undefined);
@@ -100,6 +101,7 @@ test('o adaptador retira QR ao conectar e descarta sessão revogada', async t =>
   await send('mensagem de teste', 'test');
   await assert.rejects(link.prepare('+5585888888888'));
   ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(link.status, 'idle');
   assert.equal(store.read('wa/credentials'), undefined);
   await assert.rejects(send('mensagem após a desconexão', 'test'));
@@ -120,7 +122,7 @@ test('reinício após o QR usa as credenciais persistidas em um novo socket', as
     return { ev, end() {} } as unknown as WASocket;
   });
   t.after(() => link.stop());
-  link.connect();
+  await link.connect();
   paired.emit('creds.update', {});
   const ready = once(connected, 'ready', { signal: AbortSignal.timeout(2_000) });
   paired.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 515 } } } });
@@ -158,13 +160,13 @@ test('o teste de recuperação reabre a sessão e desconectar remove as credenci
     } as unknown as WASocket;
   });
   t.after(() => link.stop());
-  link.connect();
+  await link.connect();
   sockets[0].emit('creds.update', {});
   sockets[0].emit('connection.update', { connection: 'open' });
   const ready = once(openedAgain, 'ready', { signal: AbortSignal.timeout(2_000) });
   const keepAlive = setTimeout(() => {}, 2100);
   try {
-    assert.equal(link.reconnect(), true);
+    assert.equal(await link.reconnect(), true);
     await ready;
     sockets[1].emit('connection.update', { connection: 'open' });
     assert.equal(link.status, 'online');
@@ -173,7 +175,7 @@ test('o teste de recuperação reabre a sessão e desconectar remove as credenci
     assert.equal(logouts, 1);
     assert.equal(link.status, 'idle');
     assert.equal(store.read('wa/credentials'), undefined);
-    link.restore();
+    await link.restore();
     assert.equal(socketsOpened, 2);
   } finally {
     clearTimeout(keepAlive);
@@ -389,13 +391,13 @@ test('o cooldown do agendamento sobrevive a mudar de instância e janelas passad
   assert.deepEqual(store.history(), []);
 });
 
-test('recibos de mensagens próprias só avançam o status da tentativa associada', t => {
+test('recibos de mensagens próprias só avançam o status da tentativa associada', async t => {
   const store = memory(t);
   const ev = new EventEmitter();
   const socket = { ev, end() {} } as unknown as WASocket;
   const link = new WhatsAppLink(store, false, () => socket);
   t.after(() => link.stop());
-  link.connect();
+  await link.connect();
   store.reserve('2026-12-14', 'real', message, fingerprint(message.question), 'known');
   function update(id: string, status: number, fromMe = true) {
     ev.emit('messages.update', [{ key: { id, fromMe }, update: { status } }]);

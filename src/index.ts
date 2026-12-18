@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { GenerationError, Generator } from './groq.js';
 import { Scheduler } from './scheduler.js';
-import { logger, Store } from './store.js';
+import { logger, Store, type Persistence } from './store.js';
 import { webApp } from './web.js';
 import type { WhatsApp } from './whatsapp.js';
 import { dataKey, encryptedBackup } from './backup.js';
@@ -27,13 +27,27 @@ async function main() {
   const secureCookie = flag('SECURE_COOKIE', false);
   const mode = validation ? 'validation' : simulation ? 'simulation' : 'real';
   const verifyGroq = mode !== 'real' && flag('GROQ_VERIFY_STARTUP', false);
-  const dir = resolve(process.env.DATA_DIR ?? './data');
   process.umask(0o077);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   const notify = mode === 'real' ? failureNotifier(process.env.FAILURE_WEBHOOK_URL, process.env.FAILURE_WEBHOOK_TOKEN) : undefined;
-  const store = new Store(join(dir, 'bomdiaia.sqlite'), key, notify);
-  store.initializeMode(mode);
+  const provider = process.env.DATABASE_PROVIDER || (process.env.DATABASE_URL ? 'postgres' : 'sqlite');
+  let store: Persistence;
+  if (provider === 'postgres') {
+    const { PostgresStore } = await import('./postgres-store.js');
+    store = await PostgresStore.connect(process.env, key, notify);
+  } else if (provider === 'sqlite') {
+    const dir = resolve(process.env.DATA_DIR ?? './data');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    store = new Store(join(dir, 'bomdiaia.sqlite'), key, notify);
+  } else {
+    throw new Error('DATABASE_PROVIDER deve ser sqlite ou postgres.');
+  }
+  try {
+    await store.initializeMode(mode);
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
   const realLink = simulation ? undefined : new (await import('./whatsapp.js')).WhatsAppLink(store, false);
   const wa: WhatsApp = realLink ?? {
     status: 'simulation', connect() {}, stop() {},
@@ -49,16 +63,16 @@ async function main() {
     settingsChanged: () => void scheduler.tick(),
   });
   const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {
-    logger.info({ event: 'app_ready', mode, port, automaticWhatsApp: mode === 'real' });
-    realLink?.restore();
+    logger.info({ event: 'app_ready', mode, port, provider, automaticWhatsApp: mode === 'real' });
+    void realLink?.restore();
     scheduler.start();
     if (verifyGroq) {
-      const model = store.config().settings.model;
       void generator.testConnection().then(async ({ models }) => {
+        const model = (await store.config()).settings.model;
         const preview = await generator.generate('simulation', { source: 'groq', model });
         logger.info({ event: 'groq_startup_verified', model, models: models.length, source: preview.source, mode });
       }).catch(error => {
-        logger.warn({ event: 'groq_startup_verification_failed', model,
+        logger.warn({ event: 'groq_startup_verification_failed',
           code: error instanceof GenerationError ? error.code : 'unknown',
           status: error instanceof GenerationError ? error.status : undefined });
       });
@@ -67,7 +81,7 @@ async function main() {
   server.on('error', () => {
     logger.fatal({ event: 'http_listen_failed', port });
     process.exitCode = 1;
-    store.close();
+    void store.close();
   });
 
   let shuttingDown = false;
@@ -78,9 +92,9 @@ async function main() {
     deadline.unref();
     const drained = new Promise<void>(resolve => server.close(() => resolve()));
     await scheduler.stop();
-    wa.stop();
     await drained;
-    store.close();
+    await wa.stop();
+    await store.close();
     clearTimeout(deadline);
   };
   process.on('SIGINT', () => void shutdown());

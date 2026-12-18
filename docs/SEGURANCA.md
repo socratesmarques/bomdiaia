@@ -9,10 +9,12 @@ A prévia manual, o QR, a configuração, o diagnóstico detalhado e o backup ex
 ## Credenciais e armazenamento
 
 - O cofre usa AES-256-GCM para cifrar a configuração, os dados de autenticação do Baileys e a chave Groq salva no painel.
-- O histórico e os eventos são legíveis dentro do SQLite aberto. Restrinja o acesso ao banco e ao volume. Backups exportados pelo painel são cifrados com a chave de dados.
+- O histórico e os eventos são legíveis para quem tem acesso direto ao banco. Restrinja o acesso ao arquivo ou à conexão PostgreSQL. Backups exportados pelo painel são cifrados com a chave de dados.
 - Guarde `DATA_KEY` separadamente dos backups. O volume existente exige a mesma chave. Trocar o valor isoladamente impede abrir o cofre anterior.
 - Mantenha `.env`, cookies, QR Codes, arquivos SQLite, sessões e backups fora do Git, de capturas públicas e de mensagens de suporte.
 - Ao investigar erros, use os códigos de evento. Evite copiar respostas brutas do Baileys, da Groq ou das ferramentas de deploy.
+- A URL PostgreSQL fica no ambiente do servidor e nunca deve aparecer em saídas, artefatos ou navegador. O driver valida certificado e nome do host. As migrations usam um esquema privado com RLS e retiram privilégios das funções da Data API. Mantenha o esquema fora da lista de esquemas expostos.
+- A sessão do Baileys é cifrada também em PostgreSQL. Controle o acesso ao banco e a `DATA_KEY` separadamente. Uma credencial de rede válida não substitui a chave do cofre.
 
 ## Consentimento e privacidade
 

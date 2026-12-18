@@ -281,7 +281,11 @@ async function save(settings, fill) {
     state = { ...state, ...updated };
     if (fill) fillForm();
     feedback('Configuração salva.');
-    await refreshLists();
+    try {
+      await refreshLists();
+    } catch {
+      feedback('Configuração salva. Não foi possível atualizar o histórico agora.');
+    }
   } catch (error) {
     feedback(error.message, true);
   } finally {

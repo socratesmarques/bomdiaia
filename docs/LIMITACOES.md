@@ -11,7 +11,7 @@
 | Postgres Free e Key Value Free | O Postgres Free expira após 30 dias e o Key Value Free não persiste em disco. Migrar o banco não resolveria a suspensão do processo |
 | Cotas do workspace | Horas gratuitas são compartilhadas e exceder cotas pode ocasionar suspensão |
 
-O **agendamento automático está bloqueado** no serviço atual. Para validar uma agenda contínua, o aplicativo precisa de um host ativo e armazenamento persistente. O Docker Compose já prevê um volume, quando executado em um host adequado. A suspensão do Render não deve ser contornada com tráfego artificial.
+O **agendamento automático está bloqueado** no serviço atual. O suporte ao Supabase pode conservar configurações e dados fora do disco efêmero do Render. A configuração hospedada ainda precisa ser validada e o banco remoto não impede que o processo do Render durma. Para testar uma agenda contínua, é necessário um host disponível permanentemente. A suspensão do Render não deve ser contornada com tráfego artificial. [Supabase](SUPABASE.md)
 
 [Plano Free](https://render.com/docs/free) · [Discos](https://render.com/docs/disks) · [Cron Jobs](https://render.com/docs/cronjobs)
 

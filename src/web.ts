@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler } from 'express';
 import { groqModelId, InputError, parseSettings } from './settings.js';
 import { GenerationError, type Generator } from './groq.js';
-import { eventLog, type Message, type Mode, type Store } from './store.js';
+import { eventLog, logger, type Message, type Mode, type Persistence } from './store.js';
+import { PersistenceUnavailable } from './database-error.js';
 import type { WhatsApp } from './whatsapp.js';
 import { recipientFailure } from './whatsapp-errors.js';
 
@@ -16,7 +17,7 @@ const digest = (token: string) => createHash('sha256').update(token).digest('hex
 type SendDraft = { id: string; revision: number; expiresAt: number; message: Message };
 
 export function webApp(options: {
-  store: Store; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey' | 'testConnection'>;
+  store: Persistence; wa: WhatsApp; generator: Pick<Generator, 'generate' | 'hasKey' | 'testConnection'>;
   mode: Mode; password: string; secureCookie: boolean;
   downloadBackup?: () => Promise<Buffer>;
   schedulerCheck?: () => string | undefined;
@@ -77,9 +78,9 @@ export function webApp(options: {
 
   app.use('/assets', express.static(resolve('public'), { index: false, redirect: false }));
   app.get('/favicon.ico', (_request, response) => response.status(204).end());
-  app.get('/healthz', (_request, response) => {
+  app.get('/healthz', async (_request, response) => {
     try {
-      if (store.healthy()) return response.json({ status: 'ok' });
+      if (await store.healthy()) return response.json({ status: 'ok' });
     } catch {
       // Only report readiness publicly. Connection and storage details stay in the panel.
     }
@@ -137,26 +138,27 @@ export function webApp(options: {
     sendDrafts.delete(response.locals.session);
     response.clearCookie(cookieName, cookie).json({ ok: true });
   });
-  app.get('/api/state', (_request, response) => {
-    const { settings, revision } = store.config();
+  app.get('/api/state', async (_request, response) => {
+    const config = await store.config();
+    const { settings, revision } = config;
     response.json({
       settings: validationMode ? { ...settings, active: false } : settings, revision, mode,
-      whatsapp: wa.status, groqConfigured: generator.hasKey(),
-      test: validationMode ? store.latestWhatsAppTest() : undefined,
+      whatsapp: wa.status, groqConfigured: await generator.hasKey(config),
+      test: validationMode ? await store.latestWhatsAppTest() : undefined,
     });
   });
-  app.get('/api/link', (_request, response) => response.json({
-    whatsapp: wa.status, test: validationMode ? store.latestWhatsAppTest() : undefined,
+  app.get('/api/link', async (_request, response) => response.json({
+    whatsapp: wa.status, test: validationMode ? await store.latestWhatsAppTest() : undefined,
   }));
   app.get('/api/qr', async (_request, response) => response.json({ image: await wa.qrImage() }));
-  app.post('/api/connect', (_request, response) => {
+  app.post('/api/connect', async (_request, response) => {
     if (mode === 'simulation') throw new InputError('O WhatsApp fica desativado durante a simulação.');
-    wa.connect();
+    await wa.connect();
     response.json({ whatsapp: wa.status });
   });
-  app.post('/api/whatsapp/reconnect', (_request, response) => {
+  app.post('/api/whatsapp/reconnect', async (_request, response) => {
     if (!validationMode) return response.sendStatus(404);
-    if (sendingTest || !wa.reconnect?.())
+    if (sendingTest || !await wa.reconnect?.())
       return response.status(409).json({ error: 'Conecte o WhatsApp e aguarde a sessão ser salva antes de testá-la.' });
     response.json({ whatsapp: wa.status });
   });
@@ -174,7 +176,7 @@ export function webApp(options: {
   app.post('/api/whatsapp/test/preview', async (request, response) => {
     if (!validationMode) return response.sendStatus(404);
     const session: string = response.locals.session;
-    const { settings, revision } = store.config();
+    const { settings, revision } = await store.config();
     if (request.body?.revision !== revision || !settings.consent || !settings.phone ||
         request.body?.phone !== settings.phone)
       return response.status(409).json({ error: 'Selecione o destinatário autorizado e salve a configuração.' });
@@ -190,7 +192,7 @@ export function webApp(options: {
     sendDrafts.delete(session);
     try {
       const message = await generator.generate('validation', { source: 'groq', model: validationModel });
-      if (store.config().revision !== revision || wa.status !== 'online' || (sessions.get(session) ?? 0) <= Date.now())
+      if ((await store.config()).revision !== revision || wa.status !== 'online' || (sessions.get(session) ?? 0) <= Date.now())
         return response.status(409).json({ error: 'A sessão, a conexão ou o destinatário mudou. Gere uma nova prévia.' });
       const draft = { id: randomUUID(), revision, expiresAt: Date.now() + draftLifespan, message };
       sendDrafts.set(session, draft);
@@ -203,14 +205,14 @@ export function webApp(options: {
   });
   app.post('/api/whatsapp/test', async (request, response) => {
     if (!validationMode) return response.sendStatus(404);
-    const current = store.config();
+    const current = await store.config();
     const { confirmed, revision, requestId } = request.body ?? {};
     if (confirmed !== true || typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId))
       throw new InputError('Confirme o envio individual antes de continuar.');
     if (revision !== current.revision || !current.settings.phone || !current.settings.consent)
       return response.status(409).json({ error: 'Salve um destinatário que tenha autorizado o envio de teste.' });
     const id = '3EB0' + createHash('sha256').update(requestId).digest('hex').slice(0, 18).toUpperCase();
-    const previous = store.latestWhatsAppTest(id);
+    const previous = await store.latestWhatsAppTest(id);
     if (previous) return response.status(202).json({ test: previous });
     const session: string = response.locals.session;
     const draft = sendDrafts.get(session);
@@ -228,29 +230,32 @@ export function webApp(options: {
         eventLog(store, 'warn', failure.code);
         return response.status(failure.status).json({ error: failure.message });
       }
-      if (store.config().revision !== revision || wa.status !== 'online' ||
+      if ((await store.config()).revision !== revision || wa.status !== 'online' ||
           sendDrafts.get(session) !== draft || draft.expiresAt <= Date.now() || (sessions.get(session) ?? 0) <= Date.now())
         return response.status(409).json({ error: 'A configuração, sessão ou prévia mudou. Gere uma nova prévia.' });
-      if (!store.reserveWhatsAppTest(id, draft.message, validationModel))
-        return response.status(202).json({ test: store.latestWhatsAppTest(id) });
+      if (!await store.reserveWhatsAppTest(id, draft.message, validationModel))
+        return response.status(202).json({ test: await store.latestWhatsAppTest(id) });
+      if ((await store.config()).revision !== revision || wa.status !== 'online' ||
+          sendDrafts.get(session) !== draft || draft.expiresAt <= Date.now() || (sessions.get(session) ?? 0) <= Date.now())
+        return response.status(409).json({ error: 'A configuração, sessão ou prévia mudou. Gere uma nova prévia.' });
       sendDrafts.delete(session);
+      let outcome: 'submitted' | 'uncertain' = 'submitted';
       try {
         await send(draft.message.greeting + '\n\n' + draft.message.question, id);
-        store.finishWhatsAppTest(id, 'submitted');
-        eventLog(store, 'info', 'wa_test_submitted');
       } catch {
-        store.finishWhatsAppTest(id, 'uncertain');
-        eventLog(store, 'error', 'wa_test_uncertain');
+        outcome = 'uncertain';
       }
-      response.status(202).json({ test: store.latestWhatsAppTest(id) });
+      await store.finishWhatsAppTest(id, outcome);
+      eventLog(store, outcome === 'submitted' ? 'info' : 'error', 'wa_test_' + outcome);
+      response.status(202).json({ test: await store.latestWhatsAppTest(id) });
     } finally {
       sendingTest = false;
     }
   });
-  app.put('/api/settings', (request, response) => {
+  app.put('/api/settings', async (request, response) => {
     const input = request.body;
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('Configuração inválida.');
-    const current = store.config();
+    const current = await store.config();
     if (input.revision !== current.revision)
       return response.status(409).json({ error: 'A configuração mudou. Recarregue o painel e tente novamente.' });
     if (validationMode && input.active === true)
@@ -260,29 +265,31 @@ export function webApp(options: {
     if (key !== undefined && (typeof key !== 'string' || !/^gsk_[A-Za-z0-9_-]{15,250}$/.test(key)))
       throw new InputError('Informe uma chave Groq válida.');
     const groqKey = input.removeGroqKey === true ? undefined : key ?? current.groqKey;
-    store.write('config', JSON.stringify({ settings, groqKey, revision: current.revision + 1 }));
+    const next = { settings, groqKey, revision: current.revision + 1 };
+    if (!await store.saveConfig(current.revision, next))
+      return response.status(409).json({ error: 'A configuração mudou. Recarregue o painel e tente novamente.' });
     eventLog(store, 'info', 'settings_saved');
     options.settingsChanged?.();
-    response.json({ settings, revision: current.revision + 1, groqConfigured: generator.hasKey() });
+    response.json({ settings, revision: next.revision, groqConfigured: await generator.hasKey(next) });
   });
-  app.get('/api/history', (_request, response) => response.json(store.history()));
-  app.get('/api/missed', (_request, response) => response.json(store.missedHistory(mode)));
-  app.get('/api/logs', (_request, response) => response.json(store.events()));
-  app.get('/api/alerts', (_request, response) => response.json(store.alerts()));
-  app.post('/api/alerts/ack', (request, response) => {
-    const latest = Number(store.alerts()[0]?.id ?? 0);
+  app.get('/api/history', async (_request, response) => response.json(await store.history()));
+  app.get('/api/missed', async (_request, response) => response.json(await store.missedHistory(mode)));
+  app.get('/api/logs', async (_request, response) => response.json(await store.events()));
+  app.get('/api/alerts', async (_request, response) => response.json(await store.alerts()));
+  app.post('/api/alerts/ack', async (request, response) => {
+    const latest = Number((await store.alerts())[0]?.id ?? 0);
     const through = request.body?.through;
     if (!Number.isSafeInteger(through) || through <= 0 || through > latest)
       throw new InputError('Atualize a lista de alertas.');
-    store.dismissAlerts(through);
+    await store.dismissAlerts(through);
     response.json({ ok: true });
   });
-  app.get('/api/diagnostics', (_request, response) => response.json({
-    status: store.healthy() ? 'ok' : 'unavailable', mode, whatsapp: wa.status, groqConfigured: generator.hasKey(),
+  app.get('/api/diagnostics', async (_request, response) => response.json({
+    status: await store.healthy() ? 'ok' : 'unavailable', mode, whatsapp: wa.status, groqConfigured: await generator.hasKey(),
     lastScheduleCheck: options.schedulerCheck?.() ?? null, schedulingBlocked: validationMode,
     uptimeSeconds: Math.floor(process.uptime()),
     memoryMiB: Math.round(process.memoryUsage.rss() / 1024 / 1024),
-    databaseKiB: Math.round(store.databaseBytes() / 1024),
+    databaseKiB: Math.round(await store.databaseBytes() / 1024),
     cpuSeconds: Math.round(Object.values(process.cpuUsage()).reduce((sum, value) => sum + value, 0) / 1e5) / 10,
   }));
   app.get('/api/backup', async (_request, response) => {
@@ -345,6 +352,10 @@ export function webApp(options: {
   });
   app.use((_request, response) => response.status(404).json({ error: 'Endereço não encontrado.' }));
   const handleError: ErrorRequestHandler = (error, _request, response, _next) => {
+    if (error instanceof PersistenceUnavailable && !response.headersSent) {
+      logger.warn({ event: 'database_unavailable' });
+      return void response.status(503).json({ error: error.message });
+    }
     if (error instanceof InputError) return void response.status(400).json({ error: error.message });
     if (error?.type === 'entity.parse.failed' || error?.type === 'entity.too.large')
       return void response.status(error.type === 'entity.too.large' ? 413 : 400).json({ error: 'Corpo da solicitação inválido.' });

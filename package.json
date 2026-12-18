@@ -3,23 +3,28 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.16.0" },
+  "engines": {
+    "node": ">=22.16.0"
+  },
   "scripts": {
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/src/index.js",
     "restore": "node --env-file-if-exists=.env dist/src/restore.js",
+    "migrate:postgres": "node --env-file-if-exists=.env dist/src/migrate-cli.js",
     "test": "npm run build && node --test dist/test/*.test.js"
   },
   "dependencies": {
     "baileys": "7.2.4",
     "express": "^5.1.0",
     "node-cron": "^4.2.1",
+    "pg": "^8.23.1",
     "pino": "^10.0.0",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.13.0",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.5",
     "typescript": "~5.9.3"
   }

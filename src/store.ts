@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { backup, DatabaseSync } from 'node:sqlite';
 import pino from 'pino';
 import { defaultModel, defaults, type Settings } from './settings.js';
+import { snapshotTables, tableNames, type Snapshot } from './snapshot.js';
 
 export type Mode = 'real' | 'simulation' | 'validation';
 export type DeliveryStatus = 'attempting' | 'submitted' | 'sent' | 'delivered' | 'read' | 'simulated' | 'uncertain' | 'failed';
@@ -14,6 +15,37 @@ export interface Message {
 }
 export interface Delivery extends Message {
   day: string; mode: Mode; status: DeliveryStatus; timestamp: string; updated_at: string | null; model?: string | null;
+}
+
+export type Config = { settings: Settings; revision: number; groqKey?: string };
+export const receiptPredecessors: Record<Receipt, string[]> = {
+  failed: ['attempting', 'submitted', 'uncertain'],
+  sent: ['attempting', 'submitted', 'uncertain', 'failed'],
+  delivered: ['attempting', 'submitted', 'uncertain', 'failed', 'sent'],
+  read: ['attempting', 'submitted', 'uncertain', 'failed', 'sent', 'delivered'],
+};
+
+export function decodeConfig(raw?: string): Config {
+  if (!raw) return { settings: defaults, revision: 0 };
+  const config = JSON.parse(raw) as Config;
+  const settings = { ...defaults, ...config.settings };
+  if (settings.model === 'llama-3.3-70b-versatile') settings.model = defaultModel;
+  return { ...config, settings };
+}
+
+export function openValue(key: Buffer, name: string, value: Uint8Array) {
+  const decipher = createDecipheriv('aes-256-gcm', key, value.subarray(0, 12));
+  decipher.setAAD(Buffer.from(name));
+  decipher.setAuthTag(value.subarray(12, 28));
+  return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString('utf8');
+}
+
+export function sealValue(key: Buffer, name: string, value: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(name));
+  const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
 }
 
 export class Store {
@@ -90,11 +122,7 @@ export class Store {
   read(name: string): string | undefined {
     const row = this.db.prepare('SELECT value FROM vault WHERE name = ?').get(name);
     if (!row) return;
-    const value = Buffer.from(row.value as Uint8Array);
-    const decipher = createDecipheriv('aes-256-gcm', this.key, value.subarray(0, 12));
-    decipher.setAAD(Buffer.from(name));
-    decipher.setAuthTag(value.subarray(12, 28));
-    return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString('utf8');
+    return openValue(this.key, name, row.value as Uint8Array);
   }
 
   write(name: string, value: string | null) {
@@ -102,35 +130,60 @@ export class Store {
       this.db.prepare('DELETE FROM vault WHERE name = ?').run(name);
       return;
     }
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
-    cipher.setAAD(Buffer.from(name));
-    const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-    this.db.prepare('INSERT OR REPLACE INTO vault VALUES (?, ?)').run(name, Buffer.concat([iv, cipher.getAuthTag(), ciphertext]));
+    this.db.prepare('INSERT OR REPLACE INTO vault VALUES (?, ?)').run(name, sealValue(this.key, name, value));
   }
 
-  writeBatch(values: Iterable<[string, string | null]>) {
+  private transaction<T>(operation: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const [name, value] of values) this.write(name, value);
+      const result = operation();
       this.db.exec('COMMIT');
+      return result;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
   }
 
+  writeBatch(values: Iterable<[string, string | null]>) {
+    this.transaction(() => {
+      for (const [name, value] of values) this.write(name, value);
+    });
+  }
+
+  exportRows(): Snapshot {
+    return this.transaction(() => Object.fromEntries(tableNames.map(table => {
+      const columns = snapshotTables[table];
+      const rows = this.db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all();
+      return [table, rows.map(row => columns.map(column => row[column]))];
+    })) as Snapshot);
+  }
+
+  loadSnapshot(snapshot: Snapshot) {
+    this.transaction(() => {
+      for (const table of tableNames) {
+        const columns = snapshotTables[table];
+        const verb = table === 'vault' ? 'INSERT OR REPLACE' : 'INSERT';
+        const insert = this.db.prepare(`${verb} INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
+        for (const row of snapshot[table]) insert.run(...row);
+      }
+    });
+  }
+
   clearWhatsApp() {
     this.db.exec("DELETE FROM vault WHERE name LIKE 'wa/%'");
   }
 
-  config(): { settings: Settings; revision: number; groqKey?: string } {
-    const raw = this.read('config');
-    if (!raw) return { settings: defaults, revision: 0 };
-    const config = JSON.parse(raw);
-    const settings = { ...defaults, ...config.settings };
-    if (settings.model === 'llama-3.3-70b-versatile') settings.model = defaultModel;
-    return { ...config, settings };
+  config(): Config {
+    return decodeConfig(this.read('config'));
+  }
+
+  saveConfig(expected: number, config: Config) {
+    return this.transaction(() => {
+      if (this.config().revision !== expected) return false;
+      this.write('config', JSON.stringify(config));
+      return true;
+    });
   }
 
   initializeMode(mode: Mode) {
@@ -166,13 +219,7 @@ export class Store {
   }
 
   receipt(id: string, status: Receipt) {
-    const predecessors: Record<Receipt, string[]> = {
-      failed: ['attempting', 'submitted', 'uncertain'],
-      sent: ['attempting', 'submitted', 'uncertain', 'failed'],
-      delivered: ['attempting', 'submitted', 'uncertain', 'failed', 'sent'],
-      read: ['attempting', 'submitted', 'uncertain', 'failed', 'sent', 'delivered'],
-    };
-    const states = predecessors[status];
+    const states = receiptPredecessors[status];
     const placeholders = states.map(() => '?').join(',');
     const updatedAt = new Date().toISOString();
     const delivery = this.db.prepare(`UPDATE deliveries SET status = ?, updated_at = ?
@@ -264,10 +311,18 @@ export class Store {
 
 export const logger = pino();
 
-export function eventLog(store: Store, level: 'info' | 'warn' | 'error', code: string, detail?: number) {
+export type Persistence = {
+  [K in Exclude<keyof Store, 'exportRows' | 'loadSnapshot' | 'notify'>]:
+    Store[K] extends (...args: infer Args) => infer Result
+      ? (...args: Args) => Result | Promise<Awaited<Result>>
+      : Store[K];
+} & Pick<Store, 'notify'>;
+
+export function eventLog(store: Persistence, level: 'info' | 'warn' | 'error', code: string, detail?: number) {
   logger[level]({ event: code, detail });
   try {
-    store.record(level, code, detail);
+    const pending = store.record(level, code, detail);
+    if (pending) void pending.catch(() => logger.error({ event: 'storage_log_failed' }));
   } catch {
     logger.error({ event: 'storage_log_failed' });
   }

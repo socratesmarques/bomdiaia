@@ -9,6 +9,9 @@ Use `.env.example` como contrato de configuração local. No Render, defina as v
 | `SIMULATION` | Ativa a simulação. Padrão `true` |
 | `WHATSAPP_VALIDATION` | Habilita pareamento e teste real com a agenda bloqueada. Tem prioridade sobre `SIMULATION` |
 | `HOST`, `PORT`, `DATA_DIR` | Interface de escuta, porta e pasta SQLite. Padrões locais `127.0.0.1`, `3000` e `./data` |
+| `DATABASE_PROVIDER` | `sqlite` para armazenamento local ou `postgres` para Supabase |
+| `DATABASE_URL` | URL PostgreSQL do Session pooler. Só deve existir no servidor |
+| `DATABASE_SSL_CA` | PEM confiável quando o endpoint exigir uma CA fora do conjunto padrão do Node.js |
 | `SECURE_COOKIE` | Use `true` quando o painel for acessado por HTTPS |
 | `GROQ_API_KEY` | Chave do provedor, com prioridade sobre uma chave gravada pelo painel |
 | `GROQ_VERIFY_STARTUP` | Verifica a conexão e gera uma prévia no início em simulação ou validação. Padrão `false` |

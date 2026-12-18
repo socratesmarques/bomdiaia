@@ -15,6 +15,7 @@ import { defaults, dueDay, parseSettings, type Settings } from '../src/settings.
 import { Store } from '../src/store.js';
 import { webApp } from '../src/web.js';
 import { authState, retryDelay, WhatsAppLink } from '../src/whatsapp.js';
+import { WhatsAppRecipientError } from '../src/whatsapp-errors.js';
 
 const settings: Settings = { ...defaults, active: true, consent: true, phone: '+5585999999999', days: [1] };
 const at = new Date('2026-12-14T11:00:00Z');
@@ -286,6 +287,65 @@ test('mudar de simulação para real exige consentimento e ativação novamente'
   assert.equal(store.config().settings.active, false);
   assert.equal(store.config().settings.consent, false);
   assert.equal(store.config().settings.phone, settings.phone);
+});
+
+test('mudar de validação para real preserva o consentimento e mantém a agenda pausada', t => {
+  const store = memory(t);
+  store.initializeMode('validation');
+  store.write('config', JSON.stringify({ settings, revision: 3 }));
+  store.initializeMode('real');
+  const expected = { settings: { ...settings, active: false }, revision: 4 };
+  assert.deepEqual(store.config().settings, expected.settings);
+  store.initializeMode('real');
+  assert.equal(store.config().revision, expected.revision);
+  assert.deepEqual(store.config().settings, expected.settings);
+});
+
+test('a ativação real verifica a identidade salva e trocar o contato pausa a agenda', async t => {
+  const store = memory(t);
+  store.write('config', JSON.stringify({ settings: { ...settings, active: false }, revision: 1 }));
+  let verified = false;
+  let lookups = 0;
+  const password = 'fake-password-for-test';
+  const app = webApp({ store, mode: 'real', password, secureCookie: false, generator: new Generator(store, undefined),
+    wa: { status: 'online', connect() {}, stop() {}, qrImage: async () => undefined,
+      prepare: async phone => {
+        assert.equal(phone, settings.phone);
+        lookups++;
+        if (!verified) throw new WhatsAppRecipientError('wa_contact_mismatch');
+        return async () => { assert.fail('a ativação não deve chamar o transporte'); };
+      } } });
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const root = 'http://127.0.0.1:' + address.port;
+  const headers = { 'X-BomDiaIA': '1', 'Content-Type': 'application/json' };
+  const login = await fetch(root + '/api/login', { method: 'POST', headers, body: JSON.stringify({ password }) });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const save = (input: object) => fetch(root + '/api/settings', {
+    method: 'PUT', headers: { ...headers, Cookie: cookie }, body: JSON.stringify(input),
+  });
+
+  const rejected = await save({ ...settings, revision: 1 });
+  assert.equal(rejected.status, 422);
+  assert.equal((await rejected.text()).includes(settings.phone), false);
+  assert.equal(store.config().settings.active, false);
+  verified = true;
+  assert.equal((await save({ ...settings, revision: 1 })).status, 200);
+  assert.equal(store.config().settings.active, true);
+
+  const nextPhone = '+5585888888888';
+  assert.equal((await save({ ...settings, phone: nextPhone, revision: 2 })).status, 200);
+  assert.equal(store.config().settings.phone, nextPhone);
+  assert.equal(store.config().settings.active, false);
+  assert.equal((await save({ ...settings, phone: nextPhone, consent: false, revision: 3 })).status, 200);
+  assert.equal(store.config().settings.consent, false);
+  assert.equal(store.config().settings.active, false);
+  assert.equal(lookups, 2);
+  assert.deepEqual(store.history(), []);
 });
 
 test('o agendador tenta novamente depois de uma falha anterior ao envio', async t => {

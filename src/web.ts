@@ -265,6 +265,20 @@ export function webApp(options: {
     if (key !== undefined && (typeof key !== 'string' || !/^gsk_[A-Za-z0-9_-]{15,250}$/.test(key)))
       throw new InputError('Informe uma chave Groq válida.');
     const groqKey = input.removeGroqKey === true ? undefined : key ?? current.groqKey;
+    if (mode === 'real' && settings.active) {
+      if (settings.phone !== current.settings.phone) {
+        settings.active = false;
+      } else if (!current.settings.active) {
+        try {
+          // Validate the saved recipient without invoking the transport returned by prepare().
+          await wa.prepare(settings.phone);
+        } catch (error) {
+          const failure = recipientFailure(error);
+          eventLog(store, 'warn', failure.code);
+          return response.status(failure.status).json({ error: failure.message });
+        }
+      }
+    }
     const next = { settings, groqKey, revision: current.revision + 1 };
     if (!await store.saveConfig(current.revision, next))
       return response.status(409).json({ error: 'A configuração mudou. Recarregue o painel e tente novamente.' });

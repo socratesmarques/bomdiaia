@@ -3,7 +3,7 @@ import { api } from './api.js';
 const byId = id => document.getElementById(id);
 const form = byId('settings');
 const controls = form.elements;
-const submit = form.querySelector('button');
+const submit = form.querySelector('button[type="submit"]');
 const toggle = byId('toggle');
 const connect = byId('connect');
 let state;

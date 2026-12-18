@@ -36,3 +36,15 @@ O comando compila o TypeScript e roda o executor `node:test`. A versão inicial 
 - Recebimento do webhook por um destino externo.
 
 O [modo de validação](CONFIGURACAO.md) continua ativo no Render. Nenhum teste desta etapa de documentação dispara mensagens reais.
+
+## Integração PostgreSQL
+
+A suíte com 32 testes passou no Node.js 22 e 24 com PostgreSQL 16 local e TLS. O teste de integração fica em `test/postgres.test.ts`. Para executá-lo, prepare um banco descartável **bomdiaia_test** em uma instância local com TLS, certificado para o host da URL e sem dados de uma execução anterior. Configure `BOMDIAIA_TEST_DATABASE_URL` e `BOMDIAIA_TEST_DATABASE_CA` com a URL e o PEM do ambiente isolado. Sem a URL, o teste de integração fica explicitamente marcado como ignorado, e o restante da suíte continua disponível.
+
+- O painel autenticado gravou estilo e modelo. Uma nova instância leu os mesmos valores sem criar SQLite. Um gerador com Groq simulada usou estilo, tom, assuntos, modelo e histórico recuperados.
+- A importação preservou configurações, consentimento, identificadores, recibos e registros. Repetir o mesmo backup não duplicou linhas. Uma importação que tentava sobrescrever dados diferentes foi rejeitada.
+- A suíte confirmou o bloqueio da agenda, a rejeição de alterações concorrentes, a persistência cifrada de material fictício da sessão, o backup PostgreSQL restaurável em SQLite e as permissões privadas do esquema.
+- Simulei uma interrupção na rede PostgreSQL, verifiquei HTTP 503 com erro sanitizado e confirmei que a instância voltou a ler os dados após restaurar a conexão. Uma CA ausente no ambiente de teste foi rejeitada.
+- O Playwright verificou salvamento e recarga de estilo e modelo no painel ligado ao PostgreSQL local, além da mensagem exibida diante de um HTTP 503 simulado no navegador. Nenhum teste fez envio real de WhatsApp.
+
+Supabase hospedado e recuperação de uma sessão real após deploy com PostgreSQL continuam pendentes de configuração e verificação no ambiente de destino.

@@ -4,6 +4,8 @@ O BomDiaIA prepara uma saudação de bom dia e uma pergunta em português para u
 
 A primeira versão é a **0.1.0**. O [serviço no Render](https://bomdiaia.onrender.com) está em **modo de validação com agendamento bloqueado**. O responsável pela conta confirmou a entrega real de uma mensagem gerada pela Groq. A execução agendada com persistência de sessão em produção continua pendente.
 
+O projeto suporta SQLite local e PostgreSQL do Supabase com TLS verificado. A integração com PostgreSQL foi exercitada em um banco local isolado. A conexão do serviço hospedado ao Supabase exige a configuração do projeto e das variáveis no Render.
+
 ## Começar localmente
 
 Instale Node.js 22.16 ou superior. Copie `.env.example` para `.env`, defina `ADMIN_PASSWORD` com pelo menos 16 caracteres e gere uma chave para `DATA_KEY` com o comando abaixo. Guarde a chave separadamente do backup e mantenha o modo de simulação para o primeiro acesso.
@@ -26,6 +28,9 @@ Abra [http://127.0.0.1:3000](http://127.0.0.1:3000). Com Docker, use `docker com
 | [Funcionamento](docs/FUNCIONAMENTO.md) | Fluxos de geração, agendamento, envio e recibos |
 | [Instalação](docs/INSTALACAO.md) | Node.js, Docker, backup e restauração |
 | [Deploy](docs/DEPLOY.md) | Serviço Render, operação por MCP e verificação |
+| [Supabase](docs/SUPABASE.md) | Projeto Free, Session pooler e conexão TLS |
+| [Persistência](docs/PERSISTENCIA.md) | Provedores, armazenamento e recuperação |
+| [Migração](docs/MIGRACAO.md) | Backup SQLite, importação verificada e recuperação |
 | [Configuração](docs/CONFIGURACAO.md) | Variáveis, modos, Groq, pareamento e destinatário |
 | [Segurança](docs/SEGURANCA.md) | Autenticação, segredo, consentimento e privacidade |
 | [Desenvolvimento](docs/DESENVOLVIMENTO.md) | Fluxo de contribuição e manutenção |

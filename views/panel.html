@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Painel · BomDiaIA</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/panel.js"></script>
+</head>
+<body>
+<header class="mast">
+  <a class="brand" href="/"><span class="sun" aria-hidden="true"></span>BomDiaIA</a>
+  <nav aria-label="Painel"><a href="#config">Configuração</a><a href="#history">Histórico</a><a href="#alerts">Alertas <span id="alert-count" hidden></span></a><a href="#diagnostics">Diagnóstico</a></nav>
+  <button id="logout" class="quiet">Sair</button>
+</header>
+<main>
+  <section class="hero" aria-labelledby="headline">
+    <div>
+      <p id="mode" class="mode">Carregando painel</p>
+      <h1 id="headline">Sua rotina<br> de bom dia.</h1>
+      <p class="hero-copy">Uma saudação e uma nova pergunta, no horário que você escolher.</p>
+      <button id="toggle" disabled>Pausar envios</button>
+      <span id="activity" class="activity">Carregando</span>
+    </div>
+    <div class="clock">
+      <div class="horizon" aria-hidden="true"></div>
+      <div class="clock-label">
+        <span>Horário programado</span>
+        <strong id="schedule">––:––</strong>
+        <span>America/Fortaleza</span>
+      </div>
+    </div>
+  </section>
+  <p id="feedback" role="status"></p>
+  <div class="workbench">
+    <section class="card" id="config">
+      <h2>Configuração</h2>
+      <form id="settings">
+        <label for="phone">Número do destinatário</label>
+        <input id="phone" name="phone" type="tel" autocomplete="off" placeholder="+5585999999999" maxlength="16">
+        <label class="check"><input name="consent" type="checkbox"> A pessoa autorizou o recebimento das mensagens.</label>
+        <label for="time">Horário de envio em Fortaleza</label>
+        <input id="time" name="time" type="time" required min="07:00" max="10:00">
+        <fieldset>
+          <legend>Dias da semana</legend>
+          <div class="days">
+            <label><input type="checkbox" name="days" value="0"><span aria-label="Domingo">Dom</span></label>
+            <label><input type="checkbox" name="days" value="1"><span aria-label="Segunda-feira">Seg</span></label>
+            <label><input type="checkbox" name="days" value="2"><span aria-label="Terça-feira">Ter</span></label>
+            <label><input type="checkbox" name="days" value="3"><span aria-label="Quarta-feira">Qua</span></label>
+            <label><input type="checkbox" name="days" value="4"><span aria-label="Quinta-feira">Qui</span></label>
+            <label><input type="checkbox" name="days" value="5"><span aria-label="Sexta-feira">Sex</span></label>
+            <label><input type="checkbox" name="days" value="6"><span aria-label="Sábado">Sáb</span></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Assuntos das perguntas</legend>
+          <div class="days">
+            <label><input type="checkbox" name="topics" value="cotidiano"><span>Cotidiano</span></label>
+            <label><input type="checkbox" name="topics" value="memorias"><span>Memórias</span></label>
+            <label><input type="checkbox" name="topics" value="natureza"><span>Natureza</span></label>
+            <label><input type="checkbox" name="topics" value="cultura"><span>Cultura</span></label>
+            <label><input type="checkbox" name="topics" value="criatividade"><span>Criatividade</span></label>
+            <label><input type="checkbox" name="topics" value="bem-estar"><span>Bem-estar</span></label>
+          </div>
+        </fieldset>
+        <label for="tone">Tom das mensagens</label>
+        <select id="tone" name="tone">
+          <option value="acolhedor">Acolhedor</option>
+          <option value="breve">Breve</option>
+          <option value="brincalhao">Brincalhão</option>
+        </select>
+        <label for="style">Instruções de estilo para a Groq</label>
+        <textarea id="style" name="style" maxlength="240" rows="3" required></textarea>
+        <details>
+          <summary>Configurar Groq <small id="groq-state"></small></summary>
+          <label for="model">Modelo</label>
+          <select id="model" name="model" required>
+            <option value="openai/gpt-oss-20b">OpenAI GPT-OSS 20B</option>
+            <option value="openai/gpt-oss-120b">OpenAI GPT-OSS 120B</option>
+            <option value="qwen/qwen3.6-27b">Qwen 3.6 27B</option>
+          </select>
+          <button id="test-groq" type="button" class="secondary" disabled>Testar conexão com a Groq</button>
+          <p id="groq-result" role="status"></p>
+          <label for="key">Nova chave de API</label>
+          <input type="password" id="key" name="groqKey" autocomplete="new-password" maxlength="254" placeholder="gsk_…">
+          <label class="check"><input type="checkbox" name="removeGroqKey"> Remover a chave salva pelo painel.</label>
+        </details>
+        <button type="submit" disabled>Salvar configuração</button>
+      </form>
+    </section>
+    <div class="side">
+      <section class="card">
+        <div class="card-top"><h2>WhatsApp</h2><span id="connection" class="tag">Carregando</span></div>
+        <p id="link-help">Conecte sua conta para enviar as mensagens programadas.</p>
+        <button id="connect" disabled>Conectar WhatsApp</button>
+        <img id="qr" width="272" height="272" alt="Código QR de pareamento do WhatsApp" hidden>
+        <div id="wa-validation" hidden>
+          <p>O agendamento está bloqueado. Para verificar a sessão salva, reconecte e aguarde voltar ao estado Conectado sem escanear outro código.</p>
+          <div class="days">
+            <button id="wa-reconnect" class="secondary" disabled>Testar recuperação da sessão</button>
+            <button id="wa-disconnect" class="secondary" disabled>Desconectar WhatsApp</button>
+          </div>
+          <h3>Teste individual</h3>
+          <label for="wa-recipient">Destinatário autorizado</label>
+          <select id="wa-recipient" disabled><option value="">Selecione o contato salvo</option></select>
+          <p id="wa-recipient-help">Salve o número e o consentimento do destinatário na configuração.</p>
+          <button id="wa-preview" class="secondary" disabled>Preparar mensagem com a Groq</button>
+          <blockquote id="wa-draft" hidden></blockquote>
+          <button id="wa-test" class="secondary" disabled>Confirmar envio de teste</button>
+          <p id="wa-result" role="status"></p>
+          <p id="wa-test-status" aria-live="polite"></p>
+        </div>
+      </section>
+      <section class="card preview">
+        <h2>Prévia</h2>
+        <p>A prévia usa o modelo selecionado e o estilo salvo. Ela não aciona o WhatsApp.</p>
+        <button id="preview" disabled>Gerar prévia com a Groq</button>
+        <button id="preview-local" type="button" class="secondary" disabled>Gerar exemplo local</button>
+        <p id="preview-result" role="status"></p>
+        <blockquote id="example" hidden aria-live="polite"></blockquote>
+      </section>
+    </div>
+  </div>
+  <section class="card feed" id="history">
+    <h2>Histórico</h2>
+    <div id="history-items" class="items">Carregando…</div>
+    <details>
+      <summary>Janelas perdidas</summary>
+      <div id="missed-items" class="items">Carregando…</div>
+    </details>
+  </section>
+  <section class="card feed" id="alerts">
+    <div class="card-top"><h2>Alertas</h2><button id="ack-alerts" class="secondary" disabled>Marcar como lidos</button></div>
+    <p>Receba avisos no navegador enquanto o painel estiver aberto.</p>
+    <button id="enable-notifications" class="secondary">Permitir notificações</button>
+    <div id="alert-items" class="items" aria-live="polite">Carregando…</div>
+  </section>
+  <section class="card feed" id="logs">
+    <h2>Registros</h2>
+    <div id="log-items" class="items">Carregando…</div>
+  </section>
+  <section class="card feed" id="diagnostics">
+    <div class="card-top"><h2>Diagnóstico e backup</h2><button id="refresh-diagnostics" class="secondary">Atualizar diagnóstico</button></div>
+    <dl id="diagnostic-values" class="diagnostic-values"></dl>
+    <a class="download" href="/api/backup" download>Baixar backup criptografado</a>
+    <p>Guarde a chave do cofre em outro local. A restauração usa essa chave e um diretório de dados novo.</p>
+  </section>
+</main>
+</body>
+</html>

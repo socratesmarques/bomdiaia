@@ -22,7 +22,7 @@ O Render Free suspende a instância após 15 minutos sem tráfego de entrada. O 
 
 - O agendador do GitHub Actions é best-effort: execuções podem atrasar. O workflow é desativado após 60 dias sem atividade no repositório público; reative-o ou faça um commit periódico.
 - Para redundância, configure um monitor externo gratuito, como o cron-job.org a cada cinco minutos ou o UptimeRobot, apontando para `https://bomdiaia.onrender.com/healthz`.
-- Cada hora acordada consome as 750 horas mensais do workspace. Vinte e quatro horas por dia usam cerca de 744 horas em um mês de 31 dias, perto do limite; se ele for atingido, o Render suspende os serviços gratuitos até o mês seguinte. Para criar folga, restrinja o cron a uma janela, por exemplo `*/5 8-23 * * *` em UTC, que cobre 05:00–20:59 em Fortaleza. O plano pago elimina a suspensão.
+- Cada hora acordada consome as 750 horas mensais do workspace. O cron `*/5 0-2,8-23 * * *` em UTC cobre 05:00–23:59 em Fortaleza (UTC-3) e usa cerca de 589 horas em um mês de 31 dias; fora da janela, o serviço dorme e a primeira visita pode levar cerca de um minuto. Vinte e quatro horas por dia usariam 744 horas em um mês de 31 dias, perto do limite; se ele for atingido, o Render suspende os serviços gratuitos até o mês seguinte. O plano pago elimina a suspensão.
 - O workflow não envia mensagens nem altera a agenda. Ele apenas consulta o health check público.
 
 ## Ativar a persistência Supabase

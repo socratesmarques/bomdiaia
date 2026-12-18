@@ -2,9 +2,11 @@ name: Keep alive
 
 on:
   schedule:
-    # A cada cinco minutos. O Render Free suspende a instância após 15 minutos
-    # sem tráfego de entrada; três execuções cabem nessa janela.
-    - cron: '*/5 * * * *'
+    # A cada cinco minutos, das 05:00 às 23:59 em America/Fortaleza (UTC-3).
+    # O Render Free suspende a instância após 15 minutos sem tráfego de entrada.
+    # Fora da janela (00:00 às 04:59) o serviço dorme para poupar as 750 horas
+    # mensais do workspace; a primeira visita depois disso pode levar ~1 minuto.
+    - cron: '*/5 0-2,8-23 * * *'
   workflow_dispatch:
 
 permissions: {}
